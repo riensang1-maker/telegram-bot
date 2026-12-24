@@ -360,6 +360,11 @@ def crypto_order(db, uid, cmd):
     pending = db.execute("""SELECT * FROM web_orders JOIN invoices USING(id)
                           WHERE buyer=? AND state='pending'""", (uid,)).fetchone()
     if pending:
+        if cmd != "crypto:pending" and cmd.split(":")[1:4] != [
+                pending["provider"], str(pending["days"]), str(pending["qty"])]:
+            return send(uid, f"Уже открыт счёт {pending['provider']} на {pending['amount']/100:.2f} USDT. "
+                        "Другой способ можно выбрать после истечения резерва.",
+                        [button("Открыть текущий счёт", "crypto:pending"), button("← Назад", "/oxide")])
         provider, days, qty, amount, link = (pending[k] for k in ("provider","days","qty","amount","link"))
     else:
         parts = cmd.split(":")
@@ -375,7 +380,7 @@ def crypto_order(db, uid, cmd):
             return send(uid, "Счёт не создан. Обновите остаток и цену или выберите другой способ оплаты.",
                         [button("Обновить",f"qty:{days}:1"),button("Помощь","/paysupport")])
         amount = cents * qty
-    return send(uid, f"Phantom(Root) · {TERMS[days]} · {qty} шт.\n{provider} · {amount/100:.2f} USDT"
+    return send(uid, f"💎 Phantom(Root) · {TERMS[days]} · {qty} шт.\n\n💵 К оплате · {amount/100:.2f} USDT\nСпособ оплаты · {provider}"
                 "\n\nСчёт действует 15 минут с момента создания. До его закрытия действует один резерв."
                 "\nПосле подтверждения оплаты ключи придут в этот чат.",
                 [[{"text":f"Оплатить через {provider}", "url":link, "style":"success"}],
@@ -603,12 +608,12 @@ def process_update(db, update, admin):
         methods = []
         try:
             link = invoice(db,uid,days,qty,unit*qty,vip)
-            methods.append([{"text":f"Telegram Stars · {unit*qty} ⭐", "url":link, "style":"success"}])
+            methods.append([{"text":"⭐ Telegram Stars", "url":link, "style":"primary"}])
         except OSError:
             pass
         providers = [name for name,key in CRYPTO.items() if os.getenv(key)]
         for name in providers:
-            methods.append([{"text":f"{name} · {cents*qty/100:.2f} USDT", "style":"primary",
+            methods.append([{"text":name, "style":"primary",
                              "icon_custom_emoji_id":NEWS["💎"],
                              "callback_data":f"crypto:{name}:{days}:{qty}:{cents}:{int(vip)}"}])
         if not methods:
@@ -616,7 +621,7 @@ def process_update(db, update, admin):
         def cost(count):
             return " или ".join(([f"{unit*count} ⭐"] if len(methods)>len(providers) else []) +
                                ([f"{cents*count/100:.2f} USDT"] if providers else []))
-        result = card(f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {cost(1)}\n🟢 В наличии · {stock} шт.\n\n📊 Итого · {cost(qty)}\n{detail}. Выберите способ оплаты.",
+        result = card(f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {cost(1)}\n🟢 В наличии · {stock} шт.\n\n📊 Итого · {cost(qty)}\n{detail}\n\nВыберите способ оплаты ниже 👇",
                     [controls, *methods, button("← Назад", "/oxide")])
         if edit_id:
             card_counts[(uid,edit_id)] = qty

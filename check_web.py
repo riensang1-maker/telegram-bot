@@ -84,7 +84,9 @@ class Checkout(unittest.TestCase):
                 bot.handle(db,{"message":{"chat":{"id":42,"type":"private"},"text":cmd}},1)
                 return api.call_args.kwargs
             rows=msg("qty:1:2")["reply_markup"]["inline_keyboard"]
-            self.assertEqual([r[0]["text"] for r in rows[1:4]],["Telegram Stars · 110 ⭐","CryptoBot · 1.40 USDT","xRocket · 1.40 USDT"])
+            self.assertEqual([r[0]["text"] for r in rows[1:4]],["⭐ Telegram Stars","CryptoBot","xRocket"])
+            self.assertIn("url", rows[1][0])
+            self.assertFalse(create.called)
             cmd=next(r[0]["callback_data"] for r in rows if r[0]["text"].startswith(provider))
             create.side_effect=ValueError("failed")
             msg(cmd)
@@ -92,7 +94,9 @@ class Checkout(unittest.TestCase):
             create.reset_mock()
             create.side_effect=None
             create.return_value=("abc","https://t.me/example")
-            msg(cmd)
+            window=msg(cmd)
+            self.assertIn("К оплате · 1.40 USDT",window["text"])
+            self.assertEqual(window["reply_markup"]["inline_keyboard"][0][0]["url"],"https://t.me/example")
             msg(cmd)
             self.assertEqual(create.call_count,1)
             self.assertEqual(create.call_args.args[2],140)
@@ -102,5 +106,6 @@ class Checkout(unittest.TestCase):
                 web.settle(db,row)
                 web.settle(db,row)
                 delivery.assert_called_once()
+            create.reset_mock()
             self.assertTrue(bot.owns_vip(db,42))
             db.close()
