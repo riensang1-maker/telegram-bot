@@ -39,7 +39,7 @@ def call(provider, path, body=None, method=None):
 
 
 def create(provider, token, cents):
-    common = dict(description="FaustShop · Phantom(Root)", payload=token)
+    common = dict(description="FaustShop · Ключи", payload=token)
     if provider == "CryptoBot":
         data = call(provider,"createInvoice",dict(common,asset="USDT",amount=f"{cents/100:.2f}",expires_in=900))
         ident, url = data["invoice_id"], data["bot_invoice_url"]
@@ -80,7 +80,7 @@ def reserve(db, buyer, provider, days, cents, qty=1):
     token = "web:" + secrets.token_hex(16)
     with db:
         db.execute("BEGIN IMMEDIATE")
-        if (bot.price(db,days)!=cents or bot.available(db,days)<qty
+        if (bot.mg.blocked(db,buyer) or not bot.mg.active(db,days) or bot.price(db,days)!=cents or bot.available(db,days)<qty
             or not db.execute("SELECT 1 FROM products WHERE file=? AND active=1",(bot.VIP,)).fetchone()
             or db.execute("""SELECT 1 FROM web_orders JOIN invoices USING(id)
                              WHERE buyer=? AND state='pending'""",(buyer,)).fetchone()):
@@ -153,9 +153,9 @@ def poll():
 
 
 PAGE = """<!doctype html><html lang=ru><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>FaustShop · Phantom(Root)</title>
+<title>FaustShop · Ключи</title>
 <style>body{background:#101523;color:#eef3ff;font:17px/1.5 system-ui;margin:8vh auto;max-width:480px;padding:20px}h1{letter-spacing:-2px}article{background:#202940;border-radius:18px;padding:20px;margin:16px 0}button,input,a{font:inherit;border:0;border-radius:10px;padding:10px;margin:5px;color:white;background:#3758bd}input{background:#111827;width:85%}small{color:#acbddb}</style>
-<h1>FaustShop</h1><small>OXIDE SURVIVAL ISLAND</small><h2>Phantom(Root)</h2>
+<h1>FaustShop</h1><h2>Каталог</h2>
 {% if not buyer %}<article>Введите одноразовый код из команды /login в @FaustShop_agent.
 <form method=post><input name=code required autocomplete=off><button>Войти</button></form></article>
 {% elif pending %}<article>Счёт на {{pending.amount/100}} USDT · {{pending.provider}}<p><a href="{{pending.link}}" target=_blank rel=noreferrer>Оплатить</a> <a href="/">Обновить</a></p>После оплаты проверьте /orders в боте.</article>
@@ -186,7 +186,7 @@ def home():
                 session.clear()
             else:
                 provider=request.form.get("provider")
-                if provider not in PROVIDERS or request.form.get("days") not in ("1","7"):
+                if provider not in PROVIDERS or not bot.mg.active(db,request.form.get("days")):
                     abort(400)
                 try:
                     reserve(db,buyer,provider,int(request.form["days"]),int(request.form["amount"]))
@@ -195,7 +195,7 @@ def home():
             return redirect("/",303)
         pending=db.execute("SELECT * FROM web_orders JOIN invoices USING(id) WHERE buyer=? AND state='pending'",(buyer,)).fetchone()
         active=db.execute("SELECT 1 FROM products WHERE active=1 AND file=?",(bot.VIP,)).fetchone()
-        rates=[(d,label,bot.price(db,d),bot.available(db,d) if active else 0) for d,label in bot.TERMS.items()]
+        rates=[(d,label,bot.price(db,d),bot.available(db,d) if active else 0) for d,label in db.execute("SELECT id,title||' · '||name||' · '||term FROM catalog")]
         return render_template_string(PAGE,buyer=buyer,pending=pending,rates=rates,providers=PROVIDERS,
              csrf=session.get("csrf"),detail="Ключ и VIP" if bot.vip_chat(db) else "Только ключ"),200,{"Cache-Control":"no-store","X-Frame-Options":"DENY"}
 
