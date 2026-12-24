@@ -71,3 +71,36 @@ class Checkout(unittest.TestCase):
         self.assertEqual(body["expiresIn"],900000)
         self.assertEqual(body["priceAmount"],"0.70")
         self.assertEqual(body["clientInvoiceId"],"web:abc")
+
+    @patch.dict(os.environ,CRYPTO_PAY_TOKEN="test",XROCKET_TOKEN="test",VIP_CHAT_ID="-42")
+    @patch("web.create")
+    @patch("bot.api")
+    def test_telegram_crypto(self, api, create):
+        for provider in web.PROVIDERS:
+            db=bot.open_store(":memory:")
+            db.executemany("INSERT INTO stock(code) VALUES(?)",[("A",),("B",)])
+            api.return_value="https://t.me/$stars"
+            def msg(cmd):
+                bot.handle(db,{"message":{"chat":{"id":42,"type":"private"},"text":cmd}},1)
+                return api.call_args.kwargs
+            rows=msg("qty:1:2")["reply_markup"]["inline_keyboard"]
+            self.assertEqual([r[0]["text"] for r in rows[1:4]],["Telegram Stars · 110 ⭐","CryptoBot · 1.40 USDT","xRocket · 1.40 USDT"])
+            cmd=next(r[0]["callback_data"] for r in rows if r[0]["text"].startswith(provider))
+            create.side_effect=ValueError("failed")
+            msg(cmd)
+            self.assertEqual(bot.available(db),2)
+            create.reset_mock()
+            create.side_effect=None
+            create.return_value=("abc","https://t.me/example")
+            msg(cmd)
+            msg(cmd)
+            self.assertEqual(create.call_count,1)
+            self.assertEqual(create.call_args.args[2],140)
+            self.assertEqual(bot.available(db),0)
+            row=db.execute("SELECT * FROM web_orders JOIN invoices USING(id)").fetchone()
+            with patch("web.status",return_value="paid"),patch("bot.deliver") as delivery:
+                web.settle(db,row)
+                web.settle(db,row)
+                delivery.assert_called_once()
+            self.assertTrue(bot.owns_vip(db,42))
+            db.close()

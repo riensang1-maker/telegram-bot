@@ -351,6 +351,37 @@ def deliver(db, buyer, charge, item):
 card_counts = {}
 
 
+CRYPTO = {"CryptoBot": "CRYPTO_PAY_TOKEN", "xRocket": "XROCKET_TOKEN"}
+
+
+def crypto_order(db, uid, cmd):
+    import web
+    web.init(db)
+    pending = db.execute("""SELECT * FROM web_orders JOIN invoices USING(id)
+                          WHERE buyer=? AND state='pending'""", (uid,)).fetchone()
+    if pending:
+        provider, days, qty, amount, link = (pending[k] for k in ("provider","days","qty","amount","link"))
+    else:
+        parts = cmd.split(":")
+        if len(parts) != 6 or parts[1] not in CRYPTO or not all(v.isascii() and v.isdigit() for v in parts[2:]):
+            return send(uid, "Активного счёта нет. Проверьте /orders.", [button("Каталог","/catalog")])
+        provider = parts[1]
+        days, qty, cents, vip = map(int, parts[2:])
+        if (not os.getenv(CRYPTO[provider]) or days not in TERMS or vip != int(bool(vip_chat(db)))):
+            return send(uid, "Обновите карточку товара.", [button("Каталог","/catalog")])
+        try:
+            link = web.reserve(db, uid, provider, days, cents, qty)
+        except (ValueError, KeyError, OSError, sqlite3.Error, TypeError):
+            return send(uid, "Счёт не создан. Обновите остаток и цену или выберите другой способ оплаты.",
+                        [button("Обновить",f"qty:{days}:1"),button("Помощь","/paysupport")])
+        amount = cents * qty
+    return send(uid, f"Phantom(Root) · {TERMS[days]} · {qty} шт.\n{provider} · {amount/100:.2f} USDT"
+                "\n\nСчёт действует 15 минут с момента создания. До его закрытия действует один резерв."
+                "\nПосле подтверждения оплаты ключи придут в этот чат.",
+                [[{"text":f"Оплатить через {provider}", "url":link, "style":"success"}],
+                 button("Мои покупки", "/orders"),button("← Назад", "/oxide")])
+
+
 def quantity_card(cb):
     rows = cb.get("message", {}).get("reply_markup", {}).get("inline_keyboard", [])
     return (cb.get("data","").startswith(("qty:", "adjust:")) and rows
@@ -462,7 +493,7 @@ def process_update(db, update, admin):
         return send(uid, str(uid))
     back = button("← Главное меню", "/start")
     if cmd == "/paysupport":
-        return send(uid, "Помощь\n\nВыберите тариф и оплатите счёт в Telegram Stars. Ключи появятся в чате и в разделе «Мои покупки». По вопросам оплаты и возврата сообщите поддержке номер заказа.\n\nПоддержка " + os.environ["SUPPORT"], [button("← Профиль", "/profile")], icon=SUPPORT_ICON)
+        return send(uid, "Помощь\n\nВыберите тариф и способ оплаты в карточке товара. Ключи появятся в чате и в разделе «Мои покупки». По вопросам оплаты и возврата сообщите поддержке номер заказа.\n\nПоддержка " + os.environ["SUPPORT"], [button("← Профиль", "/profile")], icon=SUPPORT_ICON)
     if cmd == "/profile":
         name = (cb or m).get("from", {}).get("first_name", "Гость")
         status = "активен" if owns_vip(db, uid) else "нет доступа"
@@ -524,6 +555,8 @@ def process_update(db, update, admin):
                                    [(k,) for k in keys]).rowcount
         return send(uid, f"Добавлено ключей · {added}\nДоступно · {available(db)}",
                     [button("Открыть каталог", "/catalog")])
+    if cmd.startswith("crypto:") and any(os.getenv(k) for k in CRYPTO.values()):
+        return crypto_order(db, uid, cmd)
     if cmd == "/catalog":
         return send(uid, "FaustShop · Каталог",
                     [button("🎮 Oxide Survival Island", "/oxide"), back], icon=CATALOG)
@@ -567,13 +600,24 @@ def process_update(db, update, admin):
         qty = max(1, min(qty, stock, 10))
         controls = [button(label, f"adjust:{days}:{qty}:{n-qty}")[0] for label,n in
                     (("−",qty-1),(f"{qty} шт.",qty),("+",qty+1))]
+        methods = []
         try:
             link = invoice(db,uid,days,qty,unit*qty,vip)
+            methods.append([{"text":f"Telegram Stars · {unit*qty} ⭐", "url":link, "style":"success"}])
         except OSError:
+            pass
+        providers = [name for name,key in CRYPTO.items() if os.getenv(key)]
+        for name in providers:
+            methods.append([{"text":f"{name} · {cents*qty/100:.2f} USDT", "style":"primary",
+                             "icon_custom_emoji_id":NEWS["💎"],
+                             "callback_data":f"crypto:{name}:{days}:{qty}:{cents}:{int(vip)}"}])
+        if not methods:
             return card("Не удалось открыть оплату. Обновите карточку.", refresh)
-        result = card(f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {unit} ⭐\n🟢 В наличии · {stock} шт.\n\n📊 Итого · {unit*qty} ⭐\n{detail}. Выдача после оплаты.",
-                    [controls, [{"text":f"Оплатить · {unit*qty} ⭐", "url":link, "style":"success"}],
-                     button("← Назад", "/oxide")])
+        def cost(count):
+            return " или ".join(([f"{unit*count} ⭐"] if len(methods)>len(providers) else []) +
+                               ([f"{cents*count/100:.2f} USDT"] if providers else []))
+        result = card(f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {cost(1)}\n🟢 В наличии · {stock} шт.\n\n📊 Итого · {cost(qty)}\n{detail}. Выберите способ оплаты.",
+                    [controls, *methods, button("← Назад", "/oxide")])
         if edit_id:
             card_counts[(uid,edit_id)] = qty
             if len(card_counts) > 2048:
@@ -595,6 +639,11 @@ def process_update(db, update, admin):
         rows = db.execute("""SELECT sales.rowid AS num,title FROM products JOIN sales ON product=id
                              WHERE buyer=? AND refunded=0 ORDER BY num DESC""", (uid,))
         buttons = [button(f"№{r['num']} · {r['title']}", f"order:{r['num']}") for r in rows]
+        if any(os.getenv(k) for k in CRYPTO.values()):
+            import web
+            web.init(db)
+            if db.execute("SELECT 1 FROM web_orders JOIN invoices USING(id) WHERE state='pending' AND buyer=?", (uid,)).fetchone():
+                buttons.insert(0,button("Открыть текущий счёт","crypto:pending"))
         return send(uid, "Мои покупки" if buttons else "Покупок пока нет.", buttons+[button("← Профиль", "/profile")], icon=("🛍", NEWS["🛍"]))
     rows = [button("🖥 Каталог", "/catalog"), button("☺️ Профиль", "/profile", "success")]
     send(uid, "Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.", rows, icon=("🛍", NEWS["🛍"]))
@@ -620,6 +669,13 @@ if __name__ == "__main__":
     except OSError:
         print("Не удалось обновить команды", flush=True)
     db = open_store("shop.db")
+    if any(os.getenv(k) for k in CRYPTO.values()):
+        import web
+        import threading
+        web.init(db)
+        if os.getenv("EXTERNAL_PAYMENT_WORKER") != "1":
+            threading.Thread(target=web.poll, daemon=True).start()
+        print("USDT enabled", flush=True)
     offset = (db.execute("SELECT offset FROM cursor_state").fetchone() or [0])[0]
     while True:
         try:

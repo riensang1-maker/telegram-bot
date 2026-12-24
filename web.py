@@ -70,20 +70,22 @@ def init(db):
         UNIQUE(provider, external))""")
 
 
-def reserve(db, buyer, provider, days, cents):
+def reserve(db, buyer, provider, days, cents, qty=1):
+    if not 1 <= qty <= 10 or provider not in PROVIDERS:
+        raise ValueError('Invalid order')
     token = "web:" + secrets.token_hex(16)
     with db:
         db.execute("BEGIN IMMEDIATE")
-        if (bot.price(db,days)!=cents or not bot.available(db,days)
+        if (bot.price(db,days)!=cents or bot.available(db,days)<qty
             or not db.execute("SELECT 1 FROM products WHERE file=? AND active=1",(bot.VIP,)).fetchone()
             or db.execute("""SELECT 1 FROM web_orders JOIN invoices USING(id)
                              WHERE buyer=? AND state='pending'""",(buyer,)).fetchone()):
             raise ValueError("Unavailable")
         oid = db.execute("""INSERT INTO invoices(payload,buyer,days,qty,amount,vip,expires,checkout)
-            VALUES(?,?,?,1,?,?,?,?)""",(token,buyer,days,cents,bool(bot.vip_chat(db)),32503680000,token)).lastrowid
-        db.execute("UPDATE stock SET request=? WHERE rowid=(SELECT rowid FROM stock WHERE days=? AND request IS NULL LIMIT 1)",(-oid,days))
+            VALUES(?,?,?,?,?,?,?,?)""",(token,buyer,days,qty,cents*qty,bool(bot.vip_chat(db)),32503680000,token)).lastrowid
+        db.execute("UPDATE stock SET request=? WHERE rowid IN (SELECT rowid FROM stock WHERE days=? AND request IS NULL LIMIT ?)",(-oid,days,qty))
     try:
-        ident,url = create(provider,token,cents)
+        ident,url = create(provider,token,cents*qty)
     except Exception:
         with db:
             db.execute("UPDATE stock SET request=NULL WHERE request=?",(-oid,))
