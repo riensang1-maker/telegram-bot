@@ -67,9 +67,8 @@ class Shop(unittest.TestCase):
         for cmd in ("/start", "/catalog", "/oxide", "/access", "qty:1:2", "item:1:2:1:70", "item:1:2:1:70", "/profile", "allow:1"):
             msg(2, cmd)
         self.assertFalse(bot.owns_vip(db, 2))
-        self.assertEqual(db.execute("SELECT count(*) FROM requests").fetchone()[0],1)
-        self.assertNotIn("sendInvoice", [c.args[0] for c in api.call_args_list])
-        msg(1, "allow:1")
+        msg(2,"pay:1:2:55:1")
+        self.pay(db, api, 110)
         self.assertTrue(bot.owns_vip(db, 2))
         self.assertEqual(bot.available(db), 1)
         msg(2, "order:1")
@@ -78,10 +77,6 @@ class Shop(unittest.TestCase):
         self.assertEqual(data["reply_markup"]["inline_keyboard"][0][0]["url"], "https://t.me/+example")
         msg(3, "order:1")
         self.assertNotIn("TEST1", api.call_args.kwargs["text"])
-        msg(3, "item:1:1:1:70")
-        self.assertEqual(bot.available(db), 0)
-        msg(1, "deny:2")
-        self.assertEqual(bot.available(db), 1)
         api.reset_mock()
         for user in (3, 2):
             bot.handle(db, {"chat_join_request":{"chat":{"id":-123},"from":{"id":user}}}, 1)
@@ -97,9 +92,8 @@ class Shop(unittest.TestCase):
         self.assertIn("FaustShop", data["text"])
         self.assertEqual([r[0]["callback_data"] for r in data["reply_markup"]["inline_keyboard"]], ["/catalog","/profile"])
         bot.handle(db, {"callback_query":{"id":"a","message":{"message_id":7,"chat":{"id":2,"type":"private"}},"from":{"id":2,"first_name":"Test"},"data":"/profile"}}, 1)
-        self.assertEqual(api.call_args.args[0], "editMessageText")
-        data = api.call_args.kwargs
-        self.assertEqual(data["message_id"], 7)
+        api.assert_called_with("deleteMessage", chat_id=2, message_id=7)
+        data = api.call_args_list[-2].kwargs
         self.assertTrue(data["text"].startswith("🥺 FaustShop · Профиль\n\nИмя · Test"))
         self.assertEqual(data["entities"][0]["custom_emoji_id"], "5197545864276495943")
         purchases = data["reply_markup"]["inline_keyboard"][0][0]
@@ -119,7 +113,7 @@ class Shop(unittest.TestCase):
             update = {"callback_query":{"message":m,"from":{"id":uid},"data":cmd,"id":"q"}} if cb else {"message":m}
             bot.handle(db, update, 1)
         run(2, "/start")
-        self.assertEqual([c.args[0] for c in api.call_args_list], ["deleteMessage", "sendMessage"])
+        self.assertEqual([c.args[0] for c in api.call_args_list], ["sendMessage"])
         run(2,"add:7",True)
         run(2,"TEST")
         self.assertEqual(bot.available(db,7),0)
@@ -133,15 +127,16 @@ class Shop(unittest.TestCase):
         run(1,"3,75")
         run(2,"item:7:1:1:350",True)
         self.assertEqual(bot.available(db,7),2)
-        run(2,"item:7:1:1:375",True)
+        run(2,"pay:7:1:295:1",True)
+        self.pay(db, api, 295)
         run(1,"remove:7",True)
         run(1,"WEEK1 WEEK2")
         self.assertEqual(bot.available(db,7),0)
-        run(1,"allow:1",True)
+
         run(1,"remove:7",True)
         run(1,"WEEK1")
         run(2,"order:1",True)
-        self.assertIn("7 дней\nWEEK1",api.call_args.kwargs["text"])
+        self.assertIn("7 дней\nWEEK1",api.call_args_list[-2].kwargs["text"])
         api.reset_mock()
         run(1,"broadcast",True)
         run(1,"Обновление")
@@ -171,7 +166,7 @@ class Shop(unittest.TestCase):
             return api.call_args.kwargs
         self.assertIn("1 шт.", view("/oxide")["reply_markup"]["inline_keyboard"][0][0]["text"])
         self.assertIn("В наличии · 1", view("qty:1:1")["text"])
-        self.assertIn("пока закрыт", view("item:1:1:1:70")["text"])
+        self.assertIn("Обновите", view("item:1:1:1:70")["text"])
         db.execute("INSERT INTO products(file,active) VALUES(?,0)", (bot.VIP,))
         self.assertIn("пуст", view("/oxide")["text"])
         db.close()
@@ -188,3 +183,65 @@ class Shop(unittest.TestCase):
             symbol = raw[start:start+entity["length"]*2].decode("utf-16-le")
             self.assertEqual(bot.NEWS[symbol], entity["custom_emoji_id"])
         self.assertEqual(data["reply_markup"]["inline_keyboard"][0][0]["icon_custom_emoji_id"], bot.NEWS["💬"])
+
+    def pay(self, db, api, amount):
+        data = next(c.kwargs for c in reversed(api.call_args_list) if c.args[0]=="sendInvoice")
+        self.assertEqual(data["currency"], "XTR")
+        self.assertEqual(data["prices"][0]["amount"], amount)
+        p = dict(invoice_payload=data["payload"], total_amount=amount, currency="XTR")
+        bot.handle(db, {"pre_checkout_query":dict(p,id="q",**{"from":{"id":2}})}, 1)
+        self.assertTrue(api.call_args.kwargs["ok"])
+        bot.handle(db, {"message":{"chat":{"id":2,"type":"private"},
+                    "successful_payment":dict(p,telegram_payment_charge_id="charge")}},1)
+
+    @patch("bot.api")
+    def test_stars(self, api):
+        db = bot.open_store(":memory:")
+        db.execute("INSERT INTO stock(code) VALUES('KEY1')")
+        def bill(uid):
+            bot.handle(db,{"message":{"chat":{"id":uid,"type":"private"},"text":"pay:1:1:55:0"}},1)
+            return api.call_args.kwargs["payload"]
+        first, second = bill(2), bill(3)
+        def checkout(uid, token, amount=55):
+            bot.handle(db, {"pre_checkout_query":{"id":str(uid),"from":{"id":uid},
+                "invoice_payload":token,"currency":"XTR","total_amount":amount}},1)
+            return api.call_args.kwargs["ok"]
+        self.assertFalse(checkout(3,first))
+        self.assertFalse(checkout(2,first,1))
+        self.assertTrue(checkout(2,first))
+        self.assertFalse(checkout(3,second))
+        payment = {"message":{"chat":{"id":2,"type":"private"},"successful_payment":{
+            "invoice_payload":first,"currency":"XTR","total_amount":55,"telegram_payment_charge_id":"abc"}}}
+        api.reset_mock()
+        bot.handle(db,payment,1)
+        bot.handle(db,payment,1)
+        self.assertEqual(api.call_count,1)
+        self.assertIn("KEY1",api.call_args.kwargs["text"])
+        self.assertFalse(bot.owns_vip(db,2))
+        self.assertEqual(bot.available(db),0)
+        db.close()
+
+    @patch("bot.api")
+    def test_preserve_delivery(self,api):
+        db = bot.open_store(":memory:")
+        for text in ("🔑 Phantom(Root) · 1 день\nTEST", "Повторная выдача в /orders."):
+            bot.handle(db,{"callback_query":{"id":"c","from":{"id":2},"data":"/catalog",
+                "message":{"chat":{"type":"private","id":2},"message_id":9,"text":text}}},1)
+        self.assertNotIn("deleteMessage",[c.args[0] for c in api.call_args_list])
+        db.close()
+
+    @patch("bot.api")
+    def test_expired_hold(self, api):
+        db = bot.open_store(":memory:")
+        db.execute("INSERT INTO stock(code) VALUES('EXAMPLE')")
+        bot.handle(db,{"message":{"chat":{"id":2,"type":"private"},"text":"pay:1:1:55:0"}},1)
+        data = dict(invoice_payload=api.call_args.kwargs["payload"],currency="XTR",total_amount=55)
+        bot.handle(db,{"pre_checkout_query":{**data,"from":{"id":2},"id":"q"}},1)
+        self.assertEqual(bot.available(db),0)
+        db.execute("UPDATE invoices SET expires=0")
+        bot.expire_holds(db)
+        self.assertEqual(bot.available(db),1)
+        bot.handle(db,{"message":{"chat":{"id":2,"type":"private"},
+            "successful_payment":dict(data,telegram_payment_charge_id="late")}},1)
+        api.assert_any_call("refundStarPayment", user_id=2, telegram_payment_charge_id="late")
+        db.close()

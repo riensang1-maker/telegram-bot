@@ -1,3 +1,4 @@
+import secrets
 import re
 from decimal import Decimal
 from pathlib import Path
@@ -21,6 +22,9 @@ def open_store(path):
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     db.executescript("""
+    CREATE TABLE IF NOT EXISTS invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,
+        payload TEXT UNIQUE, buyer INTEGER, days INTEGER, qty INTEGER, amount INTEGER,
+        vip INTEGER, expires REAL, checkout TEXT, charge TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS flow(owner INTEGER PRIMARY KEY, step TEXT);
     CREATE TABLE IF NOT EXISTS rates(days INTEGER PRIMARY KEY, cents INTEGER);
     INSERT OR IGNORE INTO rates VALUES(1,70),(7,350);
@@ -76,10 +80,8 @@ def line_icons(text):
         offset += len(line.encode("utf-16-le")) // 2
 
 
-def send(chat, text, buttons=None, *, icon=None, edit=None):
+def send(chat, text, buttons=None, *, icon=None):
     def display(**options):
-        if edit:
-            return api("editMessageText", chat_id=chat, message_id=edit, text=text, **options)
         return api("sendMessage", chat_id=chat, text=text, **options)
 
     extra = {"reply_markup": {"inline_keyboard": buttons}} if buttons else {}
@@ -152,7 +154,7 @@ def price(db, days):
 
 
 def total(cents, qty=1):
-    return f"${cents * qty / 100:.2f} / {((cents * 462 + 50) // 100) * qty} ₸"
+    return f"{stars(cents)*qty} ⭐ · ${cents * qty / 100:.2f} / {((cents * 462 + 50) // 100) * qty} ₸"
 
 
 def panel(db, admin, cmd, message, callback, show):
@@ -240,23 +242,100 @@ def panel(db, admin, cmd, message, callback, show):
     return show(admin, f"{TERMS[days]} · {result}\nСвободно · {available(db,days)}", back)
 
 
+def stars(cents):
+    # Preserve the owner's 55 Stars per $0.70 price ratio.
+    return max(1, (cents * 55 + 35) // 70)
+
+
+def expire_holds(db):
+    with db:
+        db.execute("""UPDATE stock SET request=NULL WHERE request IN
+            (SELECT -id FROM invoices WHERE charge IS NULL AND expires<=?)""", (time.time(),))
+        db.execute("DELETE FROM invoices WHERE charge IS NULL AND expires<=?", (time.time(),))
+
+
+def invoice(db, uid, days, qty, amount, vip):
+    payload = "fs:" + secrets.token_hex(16)
+    with db:
+        db.execute("""INSERT INTO invoices(payload,buyer,days,qty,amount,vip,expires)
+                      VALUES(?,?,?,?,?,?,?)""", (payload, uid, days, qty, amount, vip, time.time()+900))
+    detail = "Ключи и приглашение в VIP-группу" if vip else "Только ключи, без VIP-группы"
+    api("sendInvoice", chat_id=uid, title=f"Phantom(Root) · {TERMS[days]}",
+        description=f"Oxide Survival Island · {qty} шт. {detail}. Выдача после оплаты. Поддержка /paysupport",
+        payload=payload, provider_token="", currency="XTR", start_parameter="shop",
+        prices=[{"label": f"Phantom(Root) × {qty}", "amount": amount}])
+
+
+def matches(row, uid, data):
+    return (row and row["buyer"] == uid and data["currency"] == "XTR"
+            and row["amount"] == data["total_amount"])
+
+
+def checkout(db, q):
+    with db:
+        row = db.execute("SELECT * FROM invoices WHERE payload=?", (q["invoice_payload"],)).fetchone()
+        ok = False
+        if (row and matches(row, q["from"]["id"], q) and not row["charge"]
+                and row["expires"] > time.time() and row["vip"] == bool(os.getenv("VIP_CHAT_ID"))
+                and row["amount"] == stars(price(db,row["days"])) * row["qty"]
+                and db.execute("SELECT 1 FROM products WHERE file=? AND active=1", (VIP,)).fetchone()):
+            if row["checkout"]:
+                ok = row["checkout"] == q["id"]
+            elif available(db,row["days"]) >= row["qty"]:
+                db.execute("""UPDATE stock SET request=? WHERE rowid IN
+                    (SELECT rowid FROM stock WHERE days=? AND request IS NULL LIMIT ?)""",
+                    (-row["id"],row["days"],row["qty"]))
+                db.execute("UPDATE invoices SET checkout=?,expires=? WHERE id=?",
+                           (q["id"], time.time()+1800, row["id"]))
+                ok = True
+    api("answerPreCheckoutQuery", pre_checkout_query_id=q["id"], ok=ok,
+        **({} if ok else {"error_message":"Счёт недоступен. Обновите карточку товара."}))
+
+
+def paid(db, uid, p, admin):
+    charge = p["telegram_payment_charge_id"]
+    row = db.execute("SELECT * FROM invoices WHERE payload=?", (p["invoice_payload"],)).fetchone()
+    if row and row["charge"] == charge:
+        sale = db.execute("SELECT * FROM sales WHERE charge=?", (charge,)).fetchone()
+        if sale and sale["buyer"] == uid and not sale["delivered"] and not sale["refunded"]:
+            deliver(db, uid, charge, product(db, f"item:{sale['product']}"))
+        return
+    if (not matches(row,uid,p) or row["charge"] or not row["checkout"] or
+            db.execute("SELECT count(*) FROM stock WHERE request=?", (-row["id"],)).fetchone()[0] != row["qty"]):
+        try:
+            api("refundStarPayment", user_id=uid, telegram_payment_charge_id=charge)
+        except OSError:
+            return send(admin, f"Проверьте возврат за невыданный заказ · {uid} · {charge}")
+        return send(uid, "Не удалось выдать заказ. Оплата возвращена в Stars. /paysupport")
+    with db:
+        pid = db.execute("SELECT id FROM products WHERE file=? ORDER BY id DESC LIMIT 1", (VIP,)).fetchone()[0]
+        db.execute("UPDATE invoices SET charge=? WHERE id=?", (charge,row["id"]))
+        db.execute("INSERT INTO sales(charge,buyer,product) VALUES(?,?,?)", (charge,uid,pid))
+    deliver(db, uid, charge, product(db, f"item:{pid}"))
+
+
 def owns_vip(db, uid):
     return db.execute("""SELECT 1 FROM sales JOIN products ON product=id
-                         WHERE buyer=? AND file=? AND refunded=0""", (uid, VIP)).fetchone() is not None
+                         WHERE buyer=? AND file=? AND refunded=0 AND charge NOT IN (SELECT charge FROM invoices WHERE vip=0 AND charge IS NOT NULL)""", (uid, VIP)).fetchone() is not None
 
 
 def deliver(db, buyer, charge, item):
     if item["file"] == VIP:
-        invite = api("createChatInviteLink", chat_id=int(os.environ["VIP_CHAT_ID"]),
-                     creates_join_request=True, expire_date=int(time.time()) + 3600)
-        codes = []
-        if charge.startswith("manual:"):
-            entries = db.execute("SELECT code,days FROM stock WHERE request=?", (charge[7:],)).fetchall()
-            codes = [r["code"] for r in entries]
+        order = db.execute("SELECT * FROM invoices WHERE charge=?", (charge,)).fetchone()
+        rid = -order["id"] if order else charge[7:] if charge.startswith("manual:") else None
+        entries = db.execute("SELECT code,days FROM stock WHERE request=?", (rid,)).fetchall()
+        codes = [r["code"] for r in entries]
         title = f"🔑 Phantom(Root) · {TERMS[entries[0][1]]}\n" + "\n".join(codes) if codes else "Phantom(Root) · VIP"
-        send(buyer, title + "\n\nВступите с этого аккаунта. Ссылка действует час. Повторная выдача в /orders.",
-             [[{"text": "Вступить в VIP-группу", "url": invite["invite_link"], "style": "success"}],
-              button("Каталог", "/catalog")])
+        rows = [button("Каталог", "/catalog")]
+        if not order or order["vip"]:
+            try:
+                invite = api("createChatInviteLink", chat_id=int(os.environ["VIP_CHAT_ID"]),
+                             creates_join_request=True, expire_date=int(time.time()) + 3600)
+                rows.insert(0,[{"text":"Вступить в VIP-группу","url":invite["invite_link"],"style":"success"}])
+                title += "\n\nСсылка действует час."
+            except (OSError, KeyError, ValueError):
+                title += "\n\nСсылка VIP временно недоступна. Обратитесь в /paysupport."
+        send(buyer, title + "\n\nПовторная выдача в /orders.", rows)
     else:
         api("sendDocument", chat_id=buyer, document=item["file"], caption=item["title"])
     with db:
@@ -264,6 +343,23 @@ def deliver(db, buyer, charge, item):
 
 
 def handle(db, update, admin):
+    process_update(db, update, admin)
+    cb = update.get("callback_query", {})
+    m = cb.get("message", {})
+    chat = m.get("chat", {})
+    if (chat.get("type") != "private" or not m.get("message_id")
+            or cb.get("from", {}).get("id") != chat["id"]
+            or "invoice" in m or "successful_payment" in m
+            or "Повторная выдача в /orders" in m.get("text", "")
+            or m.get("text", "").startswith("🔑 Phantom")):
+        return
+    try:
+        api("deleteMessage", chat_id=chat["id"], message_id=m["message_id"])
+    except urllib.error.HTTPError:
+        pass
+
+
+def process_update(db, update, admin):
     request = update.get("chat_join_request")
     if request:
         group = request["chat"]["id"]
@@ -273,15 +369,15 @@ def handle(db, update, admin):
         return
     q = update.get("pre_checkout_query")
     if q:
-        api("answerPreCheckoutQuery", pre_checkout_query_id=q["id"], ok=False,
-            error_message="Приём платежей отключён.")
-        return
+        return checkout(db, q)
     cb = update.get("callback_query", {})
     m = update.get("message") or cb.get("message", {})
     if m.get("chat", {}).get("type") != "private":
         return
     uid = m["chat"]["id"]
     p = m.get("successful_payment")
+    if p and p["invoice_payload"].startswith("fs:"):
+        return paid(db, uid, p, admin)
     if p:
         item = product(db, p["invoice_payload"])
         charge = p["telegram_payment_charge_id"]
@@ -307,20 +403,7 @@ def handle(db, update, admin):
         return
     if cmd.startswith("/start "):
         cmd = "/start"
-    if not cb and cmd in ("/start", "/catalog", "/profile") and m.get("message_id"):
-        try:
-            api("deleteMessage", chat_id=uid, message_id=m["message_id"])
-        except urllib.error.HTTPError:
-            pass
-
-    def screen(chat, text, buttons=None, *, icon=None):
-        # Preserve delivered keys and their invite links.
-        protected = any("url" in key and "VIP" in key.get("text", "")
-                        for row in m.get("reply_markup", {}).get("inline_keyboard", []) for key in row)
-        mid = m.get("message_id") if cb and not protected else None
-        return send(chat, text, buttons, icon=icon, edit=mid)
-
-    if uid == admin and panel(db, admin, cmd, m, bool(cb), screen) is not False:
+    if uid == admin and panel(db, admin, cmd, m, bool(cb), send) is not False:
         return
     if cmd == DIRECTION:
         cmd = "/catalog"
@@ -328,7 +411,7 @@ def handle(db, update, admin):
         return send(uid, str(uid))
     back = button("← Главное меню", "/start")
     if cmd == "/paysupport":
-        return screen(uid, "Помощь\n\nВыберите Phantom(root) в каталоге и оставьте заявку. После одобрения откройте ссылку с этого аккаунта.\n\nПоддержка " + os.environ["SUPPORT"], [button("← Профиль", "/profile")], icon=SUPPORT_ICON)
+        return send(uid, "Помощь\n\nВыберите тариф и оплатите счёт в Telegram Stars. Ключи появятся в чате и в разделе «Мои покупки». По вопросам оплаты и возврата сообщите поддержке номер заказа.\n\nПоддержка " + os.environ["SUPPORT"], [button("← Профиль", "/profile")], icon=SUPPORT_ICON)
     if cmd == "/profile":
         name = (cb or m).get("from", {}).get("first_name", "Гость")
         status = "активен" if owns_vip(db, uid) else "нет доступа"
@@ -343,7 +426,7 @@ def handle(db, update, admin):
             rows.append([{"text": "Наш канал", "icon_custom_emoji_id": NEWS["📣"], "url": channel, "style": "primary"}])
         if uid == admin:
             rows.append(button(PANEL, "/admin"))
-        return screen(uid, f"FaustShop · Профиль\n\nИмя · {name}\nTelegram ID · {uid}\nVIP · {status}",
+        return send(uid, f"FaustShop · Профиль\n\nИмя · {name}\nTelegram ID · {uid}\nVIP · {status}",
                       rows + [back], icon=NAME_ICON)
     if uid == admin and cmd == "/vip":
         group = os.getenv("VIP_CHAT_ID", "")
@@ -391,52 +474,45 @@ def handle(db, update, admin):
         return send(uid, f"Добавлено ключей · {added}\nДоступно · {available(db)}",
                     [button("Открыть каталог", "/catalog")])
     if cmd == "/catalog":
-        return screen(uid, "FaustShop · Каталог",
+        return send(uid, "FaustShop · Каталог",
                     [button("🎮 Oxide Survival Island", "/oxide"), back], icon=CATALOG)
-    if cmd in ("/oxide", "/access") or cmd.startswith(("qty:", "item:")):
+    if cmd in ("/oxide", "/access") or cmd.startswith(("qty:", "item:", "pay:")):
+        expire_holds(db)
         item = db.execute("SELECT * FROM products WHERE file=? AND active=1", (VIP,)).fetchone()
         preview = not item and not db.execute("SELECT 1 FROM products WHERE file=?", (VIP,)).fetchone()
         visible = item or (preview and any(available(db,d) for d in TERMS))
         if cmd == "/oxide":
-            rows = [button(f"🔑 Phantom(Root) · {label} · ${price(db,d)/100:.2f} · {available(db,d)} шт.",
+            rows = [button(f"🔑 Phantom(Root) · {label} · {stars(price(db,d))} ⭐ · {available(db,d)} шт.",
                            f"qty:{d}:1") for d,label in TERMS.items()] if visible else []
-            return screen(uid, "Oxide Survival Island · Выберите товар" if rows else "Каталог пока пуст.",
+            return send(uid, "Oxide Survival Island · Выберите товар" if rows else "Каталог пока пуст.",
                         rows + [button("← Назад", "/catalog")])
         if cmd == "/access":
             cmd = "qty:1:1"
         parts = cmd.split(":")
         if not visible or len(parts)<3 or parts[1] not in ("1","7") or not re.fullmatch("[0-9]{1,2}",parts[2]):
-            return screen(uid, "Обновите каталог.", [button("Обновить", "/oxide")])
+            return send(uid, "Обновите каталог.", [button("Обновить", "/oxide")])
         days, qty = map(int, parts[1:3])
         cents = price(db,days)
         stock = available(db,days)
         refresh = [button("Обновить", f"qty:{days}:1"), button("← Назад", "/oxide")]
         if not stock:
-            return screen(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🔴 Ключи закончились.", refresh)
-        if not item or not os.getenv("VIP_CHAT_ID"):
-            return screen(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {total(cents)}\n🟢 В наличии · {stock} шт.\n\n🔒 Приём заявок пока закрыт.",
-                          [button("Помощь", "/paysupport"), button("← Назад", "/oxide")])
+            return send(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🔴 Ключи закончились.", refresh)
+        unit = stars(cents)
+        vip = bool(os.getenv("VIP_CHAT_ID"))
+        detail = "Ключи и VIP-группа" if vip else "Только ключи, без VIP-группы"
         if parts[0] == "qty":
             qty = max(1, min(qty, stock, 10))
             controls = [button(label, f"qty:{days}:{n}")[0] for label,n in
                         (("−",qty-1),(f"{qty} шт.",qty),("+",qty+1))]
-            return screen(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {total(cents)}\n🟢 В наличии · {stock} шт.\n\n📊 Итого · {total(cents,qty)}\nКлючи и вход в VIP-группу после одобрения. Оплата в боте отключена.",
-                        [controls, button("Оставить заявку", f"item:{days}:{qty}:{item['id']}:{cents}", "success"),
+            return send(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {unit} ⭐\n🟢 В наличии · {stock} шт.\n\n📊 Итого · {unit*qty} ⭐\n{detail}. Выдача после оплаты.",
+                        [controls, button(f"Оплатить · {unit*qty} ⭐", f"pay:{days}:{qty}:{unit}:{int(vip)}", "success"),
                          button("← Назад", "/oxide")])
-        if parts[3:] != [str(item["id"]), str(cents)] or not 1 <= qty <= 10:
-            return screen(uid, "Обновите карточку товара.", refresh)
-        if db.execute("SELECT 1 FROM requests WHERE buyer=?", (uid,)).fetchone():
-            return send(uid, "Заявка уже на рассмотрении.", [back])
-        with db:
-            rid = db.execute("INSERT INTO requests(buyer,product) VALUES(?,?)", (uid,item["id"])).lastrowid
-            reserved = db.execute("""UPDATE stock SET request=? WHERE rowid IN
-                (SELECT rowid FROM stock WHERE request IS NULL AND days=? LIMIT ?)""", (rid, days, qty)).rowcount
-            if reserved != qty:
-                db.rollback()
-                return send(uid, "Недостаточно ключей.", refresh)
-            send(admin, f"Phantom(Root) · {TERMS[days]} · заявка №{rid}\nTelegram ID · {uid}\n{qty} шт. · {total(cents,qty)}",
-                 [button("Выдать ключи и VIP", f"allow:{rid}", "success"), button("Отклонить", f"deny:{rid}", "danger")])
-        return send(uid, f"Заявка №{rid} отправлена · {qty} шт. · {total(cents,qty)}", [back], icon=CHECK)
+        if parts[0] != "pay" or parts[3:] != [str(unit),str(int(vip))] or not 1 <= qty <= min(stock,10):
+            return send(uid, "Обновите карточку товара.", refresh)
+        if preview:
+            with db:
+                db.execute("INSERT INTO products(title,price,file) VALUES(?,?,?)", ("Phantom(Root)",0,VIP))
+        return invoice(db,uid,days,qty,unit*qty,vip)
     if cmd.startswith("order:"):
         sale = db.execute("SELECT * FROM sales WHERE buyer=? AND rowid=? AND refunded=0",
                           (uid, cmd[6:])).fetchone()
@@ -453,9 +529,9 @@ def handle(db, update, admin):
         rows = db.execute("""SELECT sales.rowid AS num,title FROM products JOIN sales ON product=id
                              WHERE buyer=? AND refunded=0 ORDER BY num DESC""", (uid,))
         buttons = [button(f"№{r['num']} · {r['title']}", f"order:{r['num']}") for r in rows]
-        return screen(uid, "Мои покупки" if buttons else "Покупок пока нет.", buttons+[button("← Профиль", "/profile")], icon=("🛍", NEWS["🛍"]))
+        return send(uid, "Мои покупки" if buttons else "Покупок пока нет.", buttons+[button("← Профиль", "/profile")], icon=("🛍", NEWS["🛍"]))
     rows = [button("🖥 Каталог", "/catalog"), button("☺️ Профиль", "/profile", "success")]
-    screen(uid, "Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.", rows, icon=("🛍", NEWS["🛍"]))
+    send(uid, "Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.", rows, icon=("🛍", NEWS["🛍"]))
 
 
 if __name__ == "__main__":
