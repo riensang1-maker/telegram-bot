@@ -64,7 +64,7 @@ class Shop(unittest.TestCase):
             bot.handle(db, {"message":{"chat":{"id":uid,"type":"private"}, "text":text}}, 1)
         msg(1, "/keys TEST1 TEST2 TEST3 TEST1")
         self.assertEqual(bot.available(db), 3)
-        for cmd in ("/start", "/catalog", "/oxide", "/access", "qty:2", "item:1:2", "item:1:2", "/profile", "allow:1"):
+        for cmd in ("/start", "/catalog", "/oxide", "/access", "qty:1:2", "item:1:2:1:70", "item:1:2:1:70", "/profile", "allow:1"):
             msg(2, cmd)
         self.assertFalse(bot.owns_vip(db, 2))
         self.assertEqual(db.execute("SELECT count(*) FROM requests").fetchone()[0],1)
@@ -78,7 +78,7 @@ class Shop(unittest.TestCase):
         self.assertEqual(data["reply_markup"]["inline_keyboard"][0][0]["url"], "https://t.me/+example")
         msg(3, "order:1")
         self.assertNotIn("TEST1", api.call_args.kwargs["text"])
-        msg(3, "item:1:1")
+        msg(3, "item:1:1:1:70")
         self.assertEqual(bot.available(db), 0)
         msg(1, "deny:2")
         self.assertEqual(bot.available(db), 1)
@@ -96,4 +96,47 @@ class Shop(unittest.TestCase):
         data = api.call_args.kwargs
         self.assertIn("FaustShop", data["text"])
         self.assertEqual(data["reply_markup"]["inline_keyboard"][-1][0]["url"], "https://t.me/+example")
+        db.close()
+
+    @patch.dict("os.environ", VIP_CHAT_ID="-123")
+    @patch("bot.api")
+    def test_panel(self, api):
+        db = bot.open_store(":memory:")
+        db.execute("INSERT INTO products(title,file) VALUES('Phantom',?)", (bot.VIP,))
+        api.return_value = {"invite_link":"https://t.me/+example"}
+        def run(uid, cmd, cb=False):
+            m = {"chat":{"type":"private","id":uid},"text":cmd,"message_id":77}
+            update = {"callback_query":{"message":m,"from":{"id":uid},"data":cmd,"id":"q"}} if cb else {"message":m}
+            bot.handle(db, update, 1)
+        run(2, "/start")
+        keyboard = api.call_args_list[-2].kwargs["reply_markup"]["keyboard"]
+        self.assertEqual(keyboard, [[{"text":bot.DIRECTION}]])
+        run(2,"add:7",True)
+        run(2,"TEST")
+        self.assertEqual(bot.available(db,7),0)
+        run(1,bot.PANEL)
+        run(1,"manage:7",True)
+        run(1,"add:7",True)
+        run(1,"WEEK1 WEEK2")
+        self.assertEqual(bot.available(db,1),0)
+        self.assertEqual(bot.price(db,7),350)
+        run(1,"price:7",True)
+        run(1,"3,75")
+        run(2,"item:7:1:1:350",True)
+        self.assertEqual(bot.available(db,7),2)
+        run(2,"item:7:1:1:375",True)
+        run(1,"remove:7",True)
+        run(1,"WEEK1 WEEK2")
+        self.assertEqual(bot.available(db,7),0)
+        run(1,"allow:1",True)
+        run(1,"remove:7",True)
+        run(1,"WEEK1")
+        run(2,"order:1",True)
+        self.assertIn("7 дней\nWEEK1",api.call_args.kwargs["text"])
+        api.reset_mock()
+        run(1,"broadcast",True)
+        run(1,"Обновление")
+        run(1,"publish:77",True)
+        run(1,"publish:77",True)
+        self.assertEqual([c.kwargs["chat_id"] for c in api.call_args_list if c.args[0]=="forwardMessage"],[1,2])
         db.close()
