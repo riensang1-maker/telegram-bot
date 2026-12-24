@@ -19,6 +19,7 @@ def open_store(path):
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     db.executescript("""
+    CREATE TABLE IF NOT EXISTS stock(code TEXT PRIMARY KEY, request INTEGER);
     CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT, buyer INTEGER UNIQUE, product INTEGER);
     CREATE TABLE IF NOT EXISTS products(
         id INTEGER PRIMARY KEY, title TEXT, price INTEGER, file TEXT, active INTEGER DEFAULT 1);
@@ -63,7 +64,14 @@ def valid(item, payment):
 
 
 VIP = "vip:phantom"
-REFERENCE = "≈ $0.61 / 282 ₸"
+
+
+def available(db):
+    return db.execute("SELECT count(*) FROM stock WHERE request IS NULL").fetchone()[0]
+
+
+def total(qty):
+    return f"${70 * qty / 100:.2f} / {323 * qty} ₸"
 
 
 def owns_vip(db, uid):
@@ -75,8 +83,13 @@ def deliver(db, buyer, charge, item):
     if item["file"] == VIP:
         invite = api("createChatInviteLink", chat_id=int(os.environ["VIP_CHAT_ID"]),
                      creates_join_request=True, expire_date=int(time.time()) + 3600)
-        send(buyer, "Phantom(root) · Подайте заявку с аккаунта покупателя. Ссылка действует час. Новая ссылка доступна в /orders.",
-             [[{"text": "Вступить в VIP-группу", "url": invite["invite_link"]}]])
+        codes = []
+        if charge.startswith("manual:"):
+            codes = [r[0] for r in db.execute("SELECT code FROM stock WHERE request=?", (charge[7:],))]
+        title = "🔑 Phantom(Root) · 1 день\n" + "\n".join(codes) if codes else "Phantom(Root) · VIP"
+        send(buyer, title + "\n\nВступите с этого аккаунта. Ссылка действует час. Повторная выдача в /orders.",
+             [[{"text": "Вступить в VIP-группу", "url": invite["invite_link"], "style": "success"}],
+              button("Выбрать направление", "/catalog")])
     else:
         api("sendDocument", chat_id=buyer, document=item["file"], caption=item["title"])
     with db:
@@ -159,6 +172,8 @@ def handle(db, update, admin):
         buyer = row["buyer"]
         charge = f"manual:{row['id']}"
         with db:
+            if action == "deny":
+                db.execute("UPDATE stock SET request=NULL WHERE request=?", (rid,))
             db.execute("DELETE FROM requests WHERE id=?", (rid,))
             if action == "allow":
                 db.execute("INSERT INTO sales(charge,buyer,product) VALUES(?,?,?)",
@@ -168,24 +183,58 @@ def handle(db, update, admin):
         else:
             send(buyer, "Заявка на VIP-доступ отклонена.", [back])
         return send(uid, "Заявка обработана.")
-    if cmd.startswith("item:") or cmd == "/access":
-        if owns_vip(db, uid):
-            return send(uid, "VIP-доступ активен.", [button("🔑 Получить ссылку", "/orders", "success"), back])
+    if uid == admin and cmd.startswith("/keys "):
+        keys = cmd[6:].split()
+        if not keys or any(len(k) > 128 for k in keys):
+            return send(uid, "Укажите ключи через пробел, до 128 символов каждый.")
+        with db:
+            added = db.executemany("INSERT OR IGNORE INTO stock(code) VALUES(?)",
+                                   [(k,) for k in keys]).rowcount
+        return send(uid, f"Добавлено ключей · {added}\nДоступно · {available(db)}",
+                    [button("Открыть каталог", "/catalog")])
+    if cmd == "/catalog":
+        return send(uid, "FaustShop · Выберите направление",
+                    [button("🎮 Oxide Survival Island", "/oxide"), back], icon=CATALOG)
+    if cmd in ("/oxide", "/access") or cmd.startswith(("qty:", "item:")):
         item = db.execute("SELECT * FROM products WHERE file=? AND active=1", (VIP,)).fetchone()
-        if not item:
-            return send(uid, "Приём заявок пока закрыт.", [back])
-        if cmd == "/access":
-            return send(uid, f"Phantom(root) · VIP-группа\n{REFERENCE}\n\nЗаявку проверяет администратор. Бот не принимает оплату.",
-                        [button("Оставить заявку", f"item:{item['id']}", "success"), back])
-        if cmd != f"item:{item['id']}":
-            return send(uid, "Обновите каталог.", [back])
+        stock = available(db) if item else 0
+        previous = button("← Назад", "/catalog")
+        if cmd == "/oxide":
+            return send(uid, "Oxide Survival Island · Выберите товар",
+                        [button(f"🔑 Phantom(Root) · 1 дн. · $0.70 · {stock} шт.", "/access"), previous])
+        if not stock:
+            return send(uid, "Phantom(Root) · Ключи закончились.",
+                        [button("Обновить", "/access"), button("← Назад", "/oxide")])
+        if not cmd.startswith("item:"):
+            qty = int(cmd[4:]) if cmd.startswith("qty:") and cmd[4:].isascii() and cmd[4:].isdigit() else 1
+            qty = max(1, min(qty, stock, 10))
+            controls = [button(label, f"qty:{n}")[0] for label,n in
+                        (("−",qty-1),(f"{qty} шт.",qty),("+",qty+1))]
+            return send(uid, f"🔑 Phantom(Root) · 1 день\nOxide Survival Island\n\nЗа ключ · $0.70 / 323 ₸\nВ наличии · {stock} шт.\n\nИтого · {total(qty)}\nКлючи и вход в VIP-группу после одобрения. Оплата в боте отключена.",
+                        [controls, button("Оставить заявку", f"item:{item['id']}:{qty}", "success"),
+                         button("← Назад", "/oxide")])
+        parts = cmd.split(":")
+        if len(parts) != 3 or parts[1] != str(item["id"]) or parts[2] not in map(str,range(1,11)):
+            return send(uid, "Обновите карточку товара.", [button("Обновить", "/access")])
+        qty = int(parts[2])
         if db.execute("SELECT 1 FROM requests WHERE buyer=?", (uid,)).fetchone():
             return send(uid, "Заявка уже на рассмотрении.", [back])
         with db:
             rid = db.execute("INSERT INTO requests(buyer,product) VALUES(?,?)", (uid,item["id"])).lastrowid
-            send(admin, f"Phantom(root) · заявка №{rid}\nTelegram ID · {uid}",
-                 [button("Выдать доступ", f"allow:{rid}", "success"), button("Отклонить", f"deny:{rid}", "danger")])
-        return send(uid, "Заявка отправлена. Решение придёт в этот чат.", [back])
+            reserved = db.execute("""UPDATE stock SET request=? WHERE rowid IN
+                (SELECT rowid FROM stock WHERE request IS NULL LIMIT ?)""", (rid, qty)).rowcount
+            if reserved != qty:
+                db.rollback()
+                return send(uid, "Недостаточно ключей.", [button("Обновить", "/access")])
+            send(admin, f"Phantom(Root) · 1 день · заявка №{rid}\nTelegram ID · {uid}\n{qty} шт. · {total(qty)}",
+                 [button("Выдать ключи и VIP", f"allow:{rid}", "success"), button("Отклонить", f"deny:{rid}", "danger")])
+        return send(uid, f"Заявка №{rid} отправлена · {qty} шт. · {total(qty)}", [back])
+    if cmd.startswith("order:"):
+        sale = db.execute("SELECT * FROM sales WHERE buyer=? AND rowid=? AND refunded=0",
+                          (uid, cmd[6:])).fetchone()
+        if sale:
+            return deliver(db, uid, sale["charge"], product(db, f"item:{sale['product']}"))
+        return send(uid, "Покупка не найдена.", [back])
     if cmd.startswith("get:"):
         sale = db.execute("SELECT * FROM sales WHERE buyer=? AND product=? AND refunded=0",
                           (uid, cmd[4:])).fetchone()
@@ -193,16 +242,12 @@ def handle(db, update, admin):
             return deliver(db, uid, sale["charge"], product(db, "item:"+cmd[4:]))
         return send(uid, "Покупка не найдена. /paysupport")
     if cmd == "/orders":
-        rows = db.execute("""SELECT DISTINCT id,title FROM products JOIN sales ON product=id
-                             WHERE buyer=? AND refunded=0""", (uid,))
-        buttons = [button(r["title"], f"get:{r['id']}") for r in rows]
-        return send(uid, "Получить покупку" if buttons else "Покупок пока нет.", buttons+[button("Каталог","/catalog")])
-    if cmd == "/catalog":
-        active = db.execute("SELECT 1 FROM products WHERE active=1 AND file=?", (VIP,)).fetchone()
-        rows = [button(f"Phantom(root) · {REFERENCE}", "/access", "success")] if active else []
-        return send(uid, "FaustShop · Каталог" if active else "FaustShop · Каталог пока пуст.", rows + [back], icon=CATALOG)
-    rows = [button("🔑 Получить VIP-доступ", "/access", "success"),
-            button("🖥 Каталог", "/catalog"),
+        rows = db.execute("""SELECT sales.rowid AS num,title FROM products JOIN sales ON product=id
+                             WHERE buyer=? AND refunded=0 ORDER BY num DESC""", (uid,))
+        buttons = [button(f"№{r['num']} · {r['title']}", f"order:{r['num']}") for r in rows]
+        return send(uid, "Мои покупки" if buttons else "Покупок пока нет.", buttons+[back])
+    rows = [button("🔑 Получить ключ", "/orders", "success"),
+            button("🖥 Выбрать направление", "/catalog"),
             button("☺️ Профиль", "/profile", "success"), button("💬 Помощь", "/paysupport")]
     channel = os.getenv("CHANNEL_URL")
     if channel is None:
@@ -210,9 +255,9 @@ def handle(db, update, admin):
         channel = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
     if channel.startswith("https://t.me/"):
         rows.append([{"text": "📢 Наш канал", "url": channel, "style": "primary"}])
-    intro = "Добро пожаловать в FaustShop!\n\nPhantom(root) · Закрытая VIP-группа\n\nЗдесь можно оставить заявку и проверить её статус в профиле."
+    intro = "Добро пожаловать в FaustShop!\n\nPhantom(Root) · Ключ на сутки и VIP-группа\n\nЗдесь можно оставить заявку и проверить её статус в профиле."
     if uid == admin:
-        intro += "\n\nОпубликовать товар /vip"
+        intro += "\n\nОпубликовать товар /vip\nДобавить ключи /keys КЛЮЧ1 КЛЮЧ2"
     send(uid, intro, rows, icon=CATALOG)
 
 

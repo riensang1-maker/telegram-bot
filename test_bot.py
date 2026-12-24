@@ -62,13 +62,26 @@ class Shop(unittest.TestCase):
         api.return_value = {"invite_link":"https://t.me/+example"}
         def msg(uid, text):
             bot.handle(db, {"message":{"chat":{"id":uid,"type":"private"}, "text":text}}, 1)
-        for cmd in ("/start", "/catalog", "/access", "item:1", "item:1", "/profile", "allow:1"):
+        msg(1, "/keys TEST1 TEST2 TEST3 TEST1")
+        self.assertEqual(bot.available(db), 3)
+        for cmd in ("/start", "/catalog", "/oxide", "/access", "qty:2", "item:1:2", "item:1:2", "/profile", "allow:1"):
             msg(2, cmd)
         self.assertFalse(bot.owns_vip(db, 2))
         self.assertEqual(db.execute("SELECT count(*) FROM requests").fetchone()[0],1)
         self.assertNotIn("sendInvoice", [c.args[0] for c in api.call_args_list])
         msg(1, "allow:1")
         self.assertTrue(bot.owns_vip(db, 2))
+        self.assertEqual(bot.available(db), 1)
+        msg(2, "order:1")
+        data = api.call_args.kwargs
+        self.assertIn("TEST1\nTEST2", data["text"])
+        self.assertEqual(data["reply_markup"]["inline_keyboard"][0][0]["url"], "https://t.me/+example")
+        msg(3, "order:1")
+        self.assertNotIn("TEST1", api.call_args.kwargs["text"])
+        msg(3, "item:1:1")
+        self.assertEqual(bot.available(db), 0)
+        msg(1, "deny:2")
+        self.assertEqual(bot.available(db), 1)
         api.reset_mock()
         for user in (3, 2):
             bot.handle(db, {"chat_join_request":{"chat":{"id":-123},"from":{"id":user}}}, 1)
