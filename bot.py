@@ -533,9 +533,9 @@ def process_update(db, update, admin):
         preview = not item and not db.execute("SELECT 1 FROM products WHERE file=?", (VIP,)).fetchone()
         visible = item or (preview and any(available(db,d) for d in TERMS))
         if cmd == "/oxide":
-            rows = [button(f"{label} · {available(db,d)} шт.",
+            rows = [button(f"🔑 Phantom(Root) · {label} · {available(db,d)} шт.",
                            f"qty:{d}:1") for d,label in TERMS.items()] if visible else []
-            return send(uid, "💎 Phantom(Root) · Выберите срок" if rows else "Каталог пока пуст.",
+            return send(uid, "Oxide Survival Island · Выберите товар" if rows else "Каталог пока пуст.",
                         rows + [button("← Назад", "/catalog")])
         if cmd == "/access":
             cmd = "qty:1:1"
