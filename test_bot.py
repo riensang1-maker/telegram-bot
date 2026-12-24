@@ -121,7 +121,7 @@ class Shop(unittest.TestCase):
         run(1,bot.PANEL)
         run(1,"manage:7",True)
         run(1,"add:7",True)
-        run(1,"WEEK1 WEEK2")
+        run(1,"WEEK1\nWEEK2")
         self.assertEqual(bot.available(db,1),0)
         self.assertEqual(bot.price(db,7),350)
         run(1,"price:7",True)
@@ -131,7 +131,7 @@ class Shop(unittest.TestCase):
         run(2,"pay:7:1:295:1",True)
         self.pay(db, api, 295)
         run(1,"remove:7",True)
-        run(1,"WEEK1 WEEK2")
+        run(1,"WEEK1\nWEEK2")
         self.assertEqual(bot.available(db,7),0)
 
         run(1,"remove:7",True)
@@ -350,4 +350,29 @@ class Shop(unittest.TestCase):
         self.assertIn("Ключей · 3",week)
         bot.handle(db,{"message":{"chat":{"id":2,"type":"private"},"text":"stats:7"}},1)
         self.assertNotIn("Продажи",api.call_args.kwargs["text"])
+        db.close()
+
+    @patch.dict("os.environ", BOT_TOKEN="test")
+    @patch("bot.urllib.request.urlopen")
+    @patch("bot.api")
+    def test_multiline_stock(self,api,download):
+        db=bot.open_store(":memory:")
+        def run(text,callback=False,**fields):
+            m={"chat":{"id":1,"type":"private"},"text":text,**fields}
+            update={"callback_query":{"message":m,"from":{"id":1},"data":text,"id":"q"}} if callback else {"message":m}
+            bot.handle(db,update,1)
+        run("add:1",True)
+        run("  FIRST KEY  \r\nSECOND\n\nSECOND\n")
+        self.assertIn("Дубли · 1",api.call_args.kwargs["text"])
+        run("THIRD")
+        self.assertEqual(bot.available(db),3)
+        self.assertTrue(db.execute("SELECT 1 FROM stock WHERE code='FIRST KEY'").fetchone())
+        run("add:7",True)
+        api.return_value={"file_path":"documents/test.txt"}
+        download.return_value.__enter__.return_value.read.return_value=b"\xef\xbb\xbfFOUR\nFIVE\nSECOND"
+        run("",document={"file_name":"week.txt","file_id":"a"})
+        self.assertEqual(bot.available(db,7),2)
+        run("manage:7",True)
+        run("SIX")
+        self.assertEqual(bot.available(db,7),2)
         db.close()

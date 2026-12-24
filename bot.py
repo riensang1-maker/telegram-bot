@@ -235,6 +235,45 @@ def stock_worker():
         time.sleep(10)
 
 
+def add_controls(days):
+    other = 7 if days == 1 else 1
+    return [button("✔️ Готово", f"manage:{days}", "success"),
+            button(f"Перейти на {TERMS[other]}", f"add:{other}"),
+            button("← В панель", "/admin")]
+
+
+def batch_text(message):
+    doc = message.get("document")
+    if not doc:
+        return message.get("text","")
+    limit = 1024 * 1024
+    if not doc.get("file_name","").lower().endswith(".txt") or doc.get("file_size",0)>limit:
+        raise ValueError("Нужен файл .txt до 1 МБ в UTF-8.")
+    path = api("getFile",file_id=doc["file_id"])["file_path"]
+    url = f"https://api.telegram.org/file/bot{os.environ['BOT_TOKEN']}/{path}"
+    with urllib.request.urlopen(url,timeout=8) as response:
+        raw = response.read(limit+1)
+    if len(raw)>limit:
+        raise ValueError("Файл слишком большой.")
+    return raw.decode("utf-8-sig")
+
+
+def add_batch(db, admin, days, message, show):
+    rows = add_controls(days)
+    try:
+        lines = batch_text(message).splitlines()
+    except (OSError,ValueError,KeyError):
+        return show(admin,"Не удалось прочитать файл. Отправьте .txt в UTF-8 до 1 МБ.",rows)
+    keys = [line.strip() for line in lines if line.strip()]
+    if not keys or any(len(key)>128 or not key.isprintable() for key in keys):
+        return show(admin,"Партия не добавлена. Каждый ключ должен занимать одну строку до 128 печатных символов.",rows)
+    with db:
+        added = db.executemany("INSERT OR IGNORE INTO stock(code,days) VALUES(?,?)",
+                               [(key,days) for key in keys]).rowcount
+    return show(admin, f"Phantom(Root) · {TERMS[days]}\nДобавлено · {added}\nДубли · {len(keys)-added}"
+                f"\nСвободно · {available(db,days)}\n\nПришлите ещё ключи по одному на строку или нажмите «Готово».",rows)
+
+
 def panel(db, admin, cmd, message, callback, show):
     back = [button("← В панель", "/admin")]
     def state(value):
@@ -286,10 +325,15 @@ def panel(db, admin, cmd, message, callback, show):
                          button("Удалить ключи", f"remove:{days}", "danger"),
                          button("Изменить цену", f"price:{days}")] + back)
         state(cmd)
-        prompts = {"add":"Пришлите ключи через пробел или с новой строки.",
-                   "remove":"Пришлите точные значения свободных ключей для удаления.",
+        if action == "add":
+            return show(admin, f"Пополнение · {TERMS[days]}\n\nОдна строка — один ключ. Отправьте список или .txt в UTF-8."
+                        "\nМожно отправлять несколько сообщений подряд. Для завершения нажмите «Готово».",add_controls(days))
+        prompts = {
+                   "remove":"Пришлите свободные ключи для удаления по одному на строку.",
                    "price":"Введите цену в USD, например 3.50. Тенге пересчитываются автоматически."}
         return show(admin, TERMS[days] + "\n" + prompts[action], back)
+    if callback and step.startswith("add:"):
+        state("")
     if callback or not step or step.startswith("publish:"):
         return False
     if step == "broadcast":
@@ -302,6 +346,8 @@ def panel(db, admin, cmd, message, callback, show):
                     [button("Подтвердить отправку", f"publish:{mid}", "success")] + back)
     action, days = step.split(":")
     days = int(days)
+    if action == "add":
+        return add_batch(db,admin,days,message,show)
     if action == "price":
         value = cmd.strip().replace(",", ".")
         if not re.fullmatch(r"[0-9]{1,5}(?:[.][0-9]{1,2})?", value) or not Decimal(value):
@@ -311,14 +357,13 @@ def panel(db, admin, cmd, message, callback, show):
             db.execute("UPDATE rates SET cents=? WHERE days=?", (cents,days))
         result = "Цена · " + total(cents)
     else:
-        keys = cmd.split()
+        keys = [k.strip() for k in cmd.splitlines() if k.strip()]
         if not keys or any(len(k)>128 for k in keys):
             return show(admin, "Введите ключи до 128 символов каждый.", back)
-        sql = ("INSERT OR IGNORE INTO stock(code,days) VALUES(?,?)" if action=="add" else
-               "DELETE FROM stock WHERE code=? AND days=? AND request IS NULL")
         with db:
-            changed = db.executemany(sql, [(k,days) for k in keys]).rowcount
-        result = ("Добавлено" if action=="add" else "Удалено") + f" · {changed}"
+            changed = db.executemany("DELETE FROM stock WHERE code=? AND days=? AND request IS NULL",
+                                     [(k,days) for k in keys]).rowcount
+        result = f"Удалено · {changed}"
     state("")
     return show(admin, f"{TERMS[days]} · {result}\nСвободно · {available(db,days)}", back)
 
