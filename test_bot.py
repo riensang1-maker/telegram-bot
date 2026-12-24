@@ -100,7 +100,7 @@ class Shop(unittest.TestCase):
         self.assertEqual(api.call_args.args[0], "editMessageText")
         data = api.call_args.kwargs
         self.assertEqual(data["message_id"], 7)
-        self.assertIn("🥺 Имя · Test", data["text"])
+        self.assertTrue(data["text"].startswith("🥺 FaustShop · Профиль\n\nИмя · Test"))
         self.assertEqual(data["entities"][0]["custom_emoji_id"], "5197545864276495943")
         self.assertEqual(data["reply_markup"]["inline_keyboard"][2][0]["url"], "https://t.me/+example")
         db.close()
@@ -116,7 +116,7 @@ class Shop(unittest.TestCase):
             update = {"callback_query":{"message":m,"from":{"id":uid},"data":cmd,"id":"q"}} if cb else {"message":m}
             bot.handle(db, update, 1)
         run(2, "/start")
-        self.assertTrue(api.call_args_list[0].kwargs["reply_markup"]["remove_keyboard"])
+        self.assertEqual([c.args[0] for c in api.call_args_list], ["deleteMessage", "sendMessage"])
         run(2,"add:7",True)
         run(2,"TEST")
         self.assertEqual(bot.available(db,7),0)
@@ -158,3 +158,17 @@ class Shop(unittest.TestCase):
         self.assertEqual([r[0]["text"] for r in second], ["✔️ Да", "❌ Нет"])
         self.assertEqual([r[0]["callback_data"] for r in second], ["allow:5", "deny:5"])
         self.assertEqual(bot.button("Да", "publish:3")[0]["icon_custom_emoji_id"], bot.CHECK[1])
+
+    @patch("bot.api")
+    def test_preview(self, api):
+        db = bot.open_store(":memory:")
+        db.execute("INSERT INTO stock(code) VALUES('TEST')")
+        def view(cmd):
+            bot.handle(db, {"message":{"chat":{"id":2,"type":"private"},"text":cmd}}, 1)
+            return api.call_args.kwargs
+        self.assertIn("1 шт.", view("/oxide")["reply_markup"]["inline_keyboard"][0][0]["text"])
+        self.assertIn("В наличии · 1", view("qty:1:1")["text"])
+        self.assertIn("пока закрыт", view("item:1:1:1:70")["text"])
+        db.execute("INSERT INTO products(file,active) VALUES(?,0)", (bot.VIP,))
+        self.assertIn("пуст", view("/oxide")["text"])
+        db.close()

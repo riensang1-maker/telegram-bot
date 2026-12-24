@@ -54,9 +54,8 @@ def send(chat, text, buttons=None, *, icon=None, edit=None):
     extra = {"reply_markup": {"inline_keyboard": buttons}} if buttons else {}
     if icon:
         emoji, custom_id = icon
-        prefix = "FaustShop · Профиль\n\n" if icon == NAME_ICON else ""
-        text = f"{prefix}{emoji} {text}"
-        entity = {"type": "custom_emoji", "offset": len(prefix.encode("utf-16-le")) // 2,
+        text = f"{emoji} {text}"
+        entity = {"type": "custom_emoji", "offset": 0,
                   "length": len(emoji.encode("utf-16-le")) // 2,
                   "custom_emoji_id": custom_id}
         extra["entities"] = [entity]
@@ -268,15 +267,11 @@ def handle(db, update, admin):
         return
     if cmd.startswith("/start "):
         cmd = "/start"
-    if not cb and cmd in ("/start", DIRECTION, PANEL):
-        notice = api("sendMessage", chat_id=uid, text="FaustShop · Меню",
-                     reply_markup={"remove_keyboard": True}, disable_notification=True)
-        for mid in (notice.get("message_id"), m.get("message_id")):
-            if isinstance(mid, int):
-                try:
-                    api("deleteMessage", chat_id=uid, message_id=mid)
-                except urllib.error.HTTPError:
-                    pass
+    if not cb and cmd in ("/start", "/catalog", "/profile") and m.get("message_id"):
+        try:
+            api("deleteMessage", chat_id=uid, message_id=m["message_id"])
+        except urllib.error.HTTPError:
+            pass
 
     def screen(chat, text, buttons=None, *, icon=None):
         # Preserve delivered keys and their invite links.
@@ -308,7 +303,7 @@ def handle(db, update, admin):
             rows.append([{"text": "📢 Наш канал", "url": channel, "style": "primary"}])
         if uid == admin:
             rows.append(button(PANEL, "/admin"))
-        return screen(uid, f"Имя · {name}\nTelegram ID · {uid}\nVIP · {status}",
+        return screen(uid, f"FaustShop · Профиль\n\nИмя · {name}\nTelegram ID · {uid}\nVIP · {status}",
                       rows + [back], icon=NAME_ICON)
     if uid == admin and cmd == "/vip":
         group = os.getenv("VIP_CHAT_ID", "")
@@ -360,15 +355,17 @@ def handle(db, update, admin):
                     [button("🎮 Oxide Survival Island", "/oxide"), back], icon=CATALOG)
     if cmd in ("/oxide", "/access") or cmd.startswith(("qty:", "item:")):
         item = db.execute("SELECT * FROM products WHERE file=? AND active=1", (VIP,)).fetchone()
+        preview = not item and not db.execute("SELECT 1 FROM products WHERE file=?", (VIP,)).fetchone()
+        visible = item or (preview and any(available(db,d) for d in TERMS))
         if cmd == "/oxide":
             rows = [button(f"🔑 Phantom(Root) · {label} · ${price(db,d)/100:.2f} · {available(db,d)} шт.",
-                           f"qty:{d}:1") for d,label in TERMS.items()] if item else []
+                           f"qty:{d}:1") for d,label in TERMS.items()] if visible else []
             return screen(uid, "Oxide Survival Island · Выберите товар" if rows else "Каталог пока пуст.",
                         rows + [button("← Назад", "/catalog")])
         if cmd == "/access":
             cmd = "qty:1:1"
         parts = cmd.split(":")
-        if not item or len(parts)<3 or parts[1] not in ("1","7") or not re.fullmatch("[0-9]{1,2}",parts[2]):
+        if not visible or len(parts)<3 or parts[1] not in ("1","7") or not re.fullmatch("[0-9]{1,2}",parts[2]):
             return screen(uid, "Обновите каталог.", [button("Обновить", "/oxide")])
         days, qty = map(int, parts[1:3])
         cents = price(db,days)
@@ -376,6 +373,9 @@ def handle(db, update, admin):
         refresh = [button("Обновить", f"qty:{days}:1"), button("← Назад", "/oxide")]
         if not stock:
             return screen(uid, f"Phantom(Root) · {TERMS[days]} · Ключи закончились.", refresh)
+        if not item or not os.getenv("VIP_CHAT_ID"):
+            return screen(uid, f"🔑 Phantom(Root) · {TERMS[days]}\nOxide Survival Island\n\nЗа ключ · {total(cents)}\nВ наличии · {stock} шт.\n\nПриём заявок пока закрыт.",
+                          [button("Помощь", "/paysupport"), button("← Назад", "/oxide")])
         if parts[0] == "qty":
             qty = max(1, min(qty, stock, 10))
             controls = [button(label, f"qty:{days}:{n}")[0] for label,n in
@@ -415,7 +415,7 @@ def handle(db, update, admin):
         buttons = [button(f"№{r['num']} · {r['title']}", f"order:{r['num']}") for r in rows]
         return screen(uid, "Мои покупки" if buttons else "Покупок пока нет.", buttons+[button("← Профиль", "/profile")])
     rows = [button("🖥 Каталог", "/catalog"), button("☺️ Профиль", "/profile", "success")]
-    screen(uid, "Добро пожаловать в FaustShop!\n\nPhantom(Root) · Ключ на 1 или 7 дней и VIP-группа", rows, icon=CATALOG)
+    screen(uid, "Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.", rows, icon=CATALOG)
 
 
 if __name__ == "__main__":
@@ -423,10 +423,17 @@ if __name__ == "__main__":
     if not os.getenv("BOT_TOKEN") or not os.getenv("SUPPORT"):
         raise SystemExit("Задайте BOT_TOKEN и SUPPORT")
     try:
-        api("setMyCommands", scope={"type": "all_private_chats"}, commands=[
+        commands = [
             {"command": "catalog", "description": "Каталог"},
             {"command": "profile", "description": "Профиль"},
-            {"command": "start", "description": "Главное меню"}])
+            {"command": "start", "description": "Главное меню"}]
+        for scope in ({"type": "default"}, {"type": "all_private_chats"}):
+            api("setMyCommands", scope=scope, commands=commands)
+        menu = {"type": "commands"}
+        api("setChatMenuButton", menu_button=menu)
+        if admin:
+            api("setChatMenuButton", chat_id=admin, menu_button=menu)
+            print("Меню Telegram", api("getChatMenuButton", chat_id=admin)["type"], flush=True)
         print("Команды Telegram обновлены", flush=True)
     except OSError:
         print("Не удалось обновить команды", flush=True)
