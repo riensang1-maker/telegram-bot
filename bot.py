@@ -536,7 +536,7 @@ def process_update(db, update, admin):
             rows = [button(f"🔑 Phantom(Root) · {label} · {available(db,d)} шт.",
                            f"qty:{d}:1") for d,label in TERMS.items()] if visible else []
             return send(uid, "Oxide Survival Island · Выберите товар" if rows else "Каталог пока пуст.",
-                        rows + [button("← Назад", "/catalog")])
+                        rows + [button("← Назад", "/catalog")], icon=("🎮", NEWS["🎮"]) if rows else None)
         if cmd == "/access":
             cmd = "qty:1:1"
         edit_id = m.get("message_id") if quantity_card(cb) else None

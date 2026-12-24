@@ -164,7 +164,10 @@ class Shop(unittest.TestCase):
         def view(cmd):
             bot.handle(db, {"message":{"chat":{"id":2,"type":"private"},"text":cmd}}, 1)
             return api.call_args.kwargs
-        rows = view("/oxide")["reply_markup"]["inline_keyboard"]
+        menu = view("/oxide")
+        self.assertEqual(menu["text"], "🎮 Oxide Survival Island · Выберите товар")
+        self.assertEqual(menu["entities"], [{"type":"custom_emoji", "offset":0, "length":2, "custom_emoji_id":bot.NEWS["🎮"]}])
+        rows = menu["reply_markup"]["inline_keyboard"]
         self.assertEqual([r[0]["text"] for r in rows[:2]], ["Phantom(Root) · 1 день · 1 шт.", "Phantom(Root) · 7 дней · 0 шт."])
         self.assertTrue(all(r[0]["icon_custom_emoji_id"] == bot.NEWS["💎"] for r in rows[:2]))
         self.assertIn("В наличии · 1", view("qty:1:1")["text"])
