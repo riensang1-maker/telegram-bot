@@ -117,7 +117,7 @@ def button(label, action, style="primary"):
         key["icon_custom_emoji_id"] = CHECK[1]
     elif action.startswith("deny:"):
         key["icon_custom_emoji_id"] = CROSS[1]
-    elif label.startswith(("🖥 ", "☺️ ", "🎮 ", "💬 ", "⚙️ ", "🔑 ", "📣 ")):
+    elif label.startswith(("🛍 ", "🖥 ", "☺️ ", "🎮 ", "💬 ", "⚙️ ", "🔑 ", "📣 ")):
         prefix, _, key["text"] = label.partition(" ")
         key["icon_custom_emoji_id"] = {"🖥": CATALOG[1], "☺️": NAME_ICON[1],
                                        "🔑": NEWS["💎"]}.get(prefix) or NEWS[prefix]
@@ -334,7 +334,7 @@ def handle(db, update, admin):
         status = "активен" if owns_vip(db, uid) else "нет доступа"
         if db.execute("SELECT 1 FROM requests WHERE buyer=?", (uid,)).fetchone():
             status = "заявка на рассмотрении"
-        rows = [button("🎁 Мои покупки", "/orders"), button("💬 Помощь", "/paysupport")]
+        rows = [button("🛍 Мои покупки", "/orders"), button("💬 Помощь", "/paysupport")]
         channel = os.getenv("CHANNEL_URL")
         if channel is None:
             path = Path(__file__).with_name(".env.channel")
@@ -453,7 +453,7 @@ def handle(db, update, admin):
         rows = db.execute("""SELECT sales.rowid AS num,title FROM products JOIN sales ON product=id
                              WHERE buyer=? AND refunded=0 ORDER BY num DESC""", (uid,))
         buttons = [button(f"№{r['num']} · {r['title']}", f"order:{r['num']}") for r in rows]
-        return screen(uid, "Мои покупки" if buttons else "Покупок пока нет.", buttons+[button("← Профиль", "/profile")])
+        return screen(uid, "Мои покупки" if buttons else "Покупок пока нет.", buttons+[button("← Профиль", "/profile")], icon=("🛍", NEWS["🛍"]))
     rows = [button("🖥 Каталог", "/catalog"), button("☺️ Профиль", "/profile", "success")]
     screen(uid, "Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.", rows, icon=("🛍", NEWS["🛍"]))
 

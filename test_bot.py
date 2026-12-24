@@ -102,6 +102,9 @@ class Shop(unittest.TestCase):
         self.assertEqual(data["message_id"], 7)
         self.assertTrue(data["text"].startswith("🥺 FaustShop · Профиль\n\nИмя · Test"))
         self.assertEqual(data["entities"][0]["custom_emoji_id"], "5197545864276495943")
+        purchases = data["reply_markup"]["inline_keyboard"][0][0]
+        self.assertEqual(purchases["callback_data"], "/orders")
+        self.assertEqual(purchases["icon_custom_emoji_id"], bot.NEWS["🛍"])
         self.assertEqual(data["reply_markup"]["inline_keyboard"][2][0]["url"], "https://t.me/+example")
         db.close()
 
