@@ -74,7 +74,7 @@ class Shop(unittest.TestCase):
         msg(2, "order:1")
         data = api.call_args.kwargs
         self.assertIn("TEST1\nTEST2", data["text"])
-        self.assertEqual(data["reply_markup"]["inline_keyboard"][0][0]["url"], "https://t.me/+example")
+        self.assertEqual(data["reply_markup"]["inline_keyboard"][-2][0]["url"], "https://t.me/+example")
         msg(3, "order:1")
         self.assertNotIn("TEST1", api.call_args.kwargs["text"])
         api.reset_mock()
@@ -137,7 +137,8 @@ class Shop(unittest.TestCase):
         run(1,"remove:7",True)
         run(1,"WEEK1")
         run(2,"order:1",True)
-        self.assertIn("7 дней\nWEEK1",api.call_args.kwargs["text"])
+        self.assertIn("7 дней",api.call_args.kwargs["text"])
+        self.assertIn("Ключ активации\nWEEK1",api.call_args.kwargs["text"])
         api.reset_mock()
         run(1,"broadcast",True)
         run(1,"Обновление")
@@ -375,4 +376,30 @@ class Shop(unittest.TestCase):
         run("manage:7",True)
         run("SIX")
         self.assertEqual(bot.available(db,7),2)
+        db.close()
+
+    @patch.dict("os.environ", VIP_CHAT_ID="-123")
+    @patch("bot.api")
+    def test_receipt(self, api):
+        db=bot.open_store(":memory:")
+        with db:
+            db.execute("INSERT INTO products(file) VALUES(?)",(bot.VIP,))
+            db.execute("INSERT INTO sales(charge,buyer,product) VALUES('ok',2,1)")
+            db.execute("INSERT INTO invoices(payload,buyer,days,qty,amount,vip,charge) VALUES('fs:x',2,1,1,55,1,'ok')")
+            db.execute("INSERT INTO stock(code,request) VALUES('ABC<🔑>123',-1)")
+        api.return_value={"invite_link":"https://t.me/+test"}
+        bot.deliver(db,2,"ok",bot.product(db,"item:1"))
+        data=api.call_args.kwargs
+        self.assertIn("Оплачено · 55 ⭐",data["text"])
+        self.assertTrue(data["text"].startswith("✔️ Заказ №1 · готов"))
+        raw=data["text"].encode("utf-16-le")
+        spans=[raw[e["offset"]*2:(e["offset"]+e["length"])*2].decode("utf-16-le") for e in data["entities"]]
+        self.assertIn("ABC<🔑>123",spans)
+        self.assertIn("VIP-канал",spans)
+        self.assertEqual([e["custom_emoji_id"] for e in data["entities"] if e["type"]=="custom_emoji"],
+                         [bot.CHECK[1],bot.NEWS["💎"],bot.NEWS["🔒"]])
+        rows=data["reply_markup"]["inline_keyboard"]
+        self.assertEqual(rows[0][0]["copy_text"]["text"],"ABC<🔑>123")
+        self.assertEqual(rows[-1][0]["icon_custom_emoji_id"],bot.CATALOG[1])
+        self.assertIs(bot.menu_sender({"message":data}), bot.send)
         db.close()

@@ -89,7 +89,7 @@ def line_icons(text):
         offset += len(line.encode("utf-16-le")) // 2
 
 
-def send(chat, text, buttons=None, *, icon=None, edit_id=None):
+def send(chat, text, buttons=None, *, icon=None, edit_id=None, entities=None):
     def display(**options):
         if edit_id:
             try:
@@ -105,7 +105,9 @@ def send(chat, text, buttons=None, *, icon=None, edit_id=None):
         return api("sendMessage", chat_id=chat, text=text, **options)
 
     extra = {"reply_markup": {"inline_keyboard": buttons}} if buttons else {}
-    if icon:
+    if entities:
+        extra["entities"] = entities
+    elif icon:
         emoji, custom_id = icon
         text = f"{emoji} {text}"
         entity = {"type": "custom_emoji", "offset": 0,
@@ -121,6 +123,8 @@ def send(chat, text, buttons=None, *, icon=None, edit_id=None):
         if error.code != 400 or not ("entities" in extra or styled):
             raise
     extra.pop("entities", None)
+    if entities:
+        extra["entities"] = [e for e in entities if e["type"] != "custom_emoji"]
     if styled:
         plain = [[key.copy() for key in row] for row in buttons]
         for row in plain:
@@ -130,7 +134,13 @@ def send(chat, text, buttons=None, *, icon=None, edit_id=None):
                     emoji = FALLBACK.get(custom, "•")
                     key["text"] = f"{emoji} {key['text']}"
         extra["reply_markup"] = {"inline_keyboard": plain}
-    return display(**extra)
+    try:
+        return display(**extra)
+    except urllib.error.HTTPError as error:
+        if error.code != 400 or not entities:
+            raise
+        # Delivery must still work if Telegram rejects the keyboard.
+        return display()
 
 
 def button(label, action, style="primary"):
@@ -453,17 +463,62 @@ def deliver(db, buyer, charge, item):
         rid = -order["id"] if order else charge[7:] if charge.startswith("manual:") else None
         entries = db.execute("SELECT code,days FROM stock WHERE request=?", (rid,)).fetchall()
         codes = [r["code"] for r in entries]
-        title = f"🔑 Phantom(Root) · {TERMS[entries[0][1]]}\n" + "\n".join(codes) if codes else "Phantom(Root) · VIP"
-        rows = [button("Каталог", "/catalog")]
+        sale = db.execute("SELECT rowid AS num, delivered FROM sales WHERE charge=?", (charge,)).fetchone()
+        receipt = f"Заказ №{sale['num']}" if sale else "Ваш заказ"
+        if sale and not sale["delivered"]:
+            receipt += " · готов"
+        text, entities = "", []
+
+        def add(value, kind=None, **fields):
+            nonlocal text
+            if kind:
+                entities.append(dict(type=kind,offset=len(text.encode("utf-16-le"))//2,
+                                     length=len(value.encode("utf-16-le"))//2,**fields))
+            text += value
+
+        def badge(icon):
+            add(icon[0],"custom_emoji",custom_emoji_id=icon[1])
+            add(" ")
+
+        badge(CHECK)
+        add(receipt,"bold")
+        add("\n\n")
+        badge(("💎",NEWS["💎"]))
+        add("Phantom(Root)", "bold")
+        if entries:
+            add(f" · {TERMS[entries[0]['days']]} · {len(codes)} шт.")
+        if order:
+            amount = (f"{order['amount']} ⭐" if order["payload"].startswith("fs:")
+                      else f"{order['amount']/100:.2f} USDT")
+            add("\nОплачено · " + amount)
+        rows = []
+        if codes:
+            add("\n\n")
+            add("Ключ активации" if len(codes)==1 else "Ключи активации", "bold")
+            for code in codes:
+                add("\n")
+                add(code, "code")
+            for i in range(0,len(codes),2):
+                rows.append([{"text":"Скопировать ключ" if len(codes)==1 else f"Ключ №{j+1}",
+                              "copy_text":{"text":codes[j]}, "style":"primary",
+                              "icon_custom_emoji_id":NEWS["💎"]}
+                             for j in range(i,min(i+2,len(codes)))])
         if not order or order["vip"]:
+            add("\n\n")
+            badge(("🔒", NEWS["🔒"]))
+            add("VIP-канал", "bold")
             try:
                 invite = api("createChatInviteLink", chat_id=int(vip_chat(db)),
                              creates_join_request=True, expire_date=int(time.time()) + 3600)
-                rows.insert(0,[{"text":"Вступить в VIP-группу","url":invite["invite_link"],"style":"success"}])
-                title += "\n\nСсылка действует час."
+                rows.append([{"text":"Вступить в VIP-канал","url":invite["invite_link"],
+                              "icon_custom_emoji_id":NEWS["🔒"],"style":"success"}])
+                add(" · ссылка на 1 час\n")
+                add("Новую ссылку можно получить в «Моих покупках».","italic")
             except (OSError, KeyError, ValueError):
-                title += "\n\nСсылка VIP временно недоступна. Обратитесь в /paysupport."
-        send(buyer, title + "\n\nПовторная выдача в /orders.", rows)
+                add(" · ссылка временно недоступна. Попробуйте снова в /orders или напишите в /paysupport.")
+        rows.append([button("🖥 Каталог","/catalog")[0],
+                     {"text":"Мои покупки","callback_data":"/orders","icon_custom_emoji_id":NEWS["📊"],"style":"primary"}])
+        send(buyer, text, rows, entities=entities)
     else:
         api("sendDocument", chat_id=buyer, document=item["file"], caption=item["title"])
     with db:
@@ -518,6 +573,8 @@ def menu_sender(cb):
     message = cb.get("message", {})
     text = message.get("text", "")
     if ("invoice" in message or "successful_payment" in message
+            or text.startswith(("✔️ Заказ №","✔️ Ваш заказ"))
+            or any("copy_text" in key for row in message.get("reply_markup",{}).get("inline_keyboard",[]) for key in row)
             or "Повторная выдача в /orders" in text or text.startswith("🔑 Phantom")):
         return send
     return partial(send, edit_id=message.get("message_id"))
