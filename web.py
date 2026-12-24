@@ -160,7 +160,7 @@ PAGE = """<!doctype html><html lang=ru><meta charset=utf-8><meta name=viewport c
 <form method=post><input name=code required autocomplete=off><button>Войти</button></form></article>
 {% elif pending %}<article>Счёт на {{pending.amount/100}} USDT · {{pending.provider}}<p><a href="{{pending.link}}" target=_blank rel=noreferrer>Оплатить</a> <a href="/">Обновить</a></p>После оплаты проверьте /orders в боте.</article>
 {% else %}<small>Telegram ID {{buyer}} · {{detail}} · Автовыдача в /orders</small>
-{% for days,label,amount,n in rates %}<article><b>{{label}} · {{'%.2f'|format(amount/100)}} USDT</b><p>В наличии · {{n}}</p>
+{% for days,label,amount,n,reserved in rates %}<article><b>{{label}} · {{'%.2f'|format(amount/100)}} USDT</b><p>Остаток · {{n + reserved}}{% if reserved %} · в резерве {{reserved}}{% endif %}</p>
 {% if n %}<form method=post><input type=hidden name=csrf value="{{csrf}}"><input type=hidden name=days value="{{days}}"><input type=hidden name=amount value="{{amount}}">
 {% for name in providers %}<button name=provider value="{{name}}">{{name}}</button>{% endfor %}</form>{% endif %}</article>{% endfor %}{% endif %}
 {% if buyer %}<form method=post><input type=hidden name=csrf value="{{csrf}}"><button name=logout>Выйти</button></form>{% endif %}</html>"""
@@ -195,7 +195,7 @@ def home():
             return redirect("/",303)
         pending=db.execute("SELECT * FROM web_orders JOIN invoices USING(id) WHERE buyer=? AND state='pending'",(buyer,)).fetchone()
         active=db.execute("SELECT 1 FROM products WHERE active=1 AND file=?",(bot.VIP,)).fetchone()
-        rates=[(d,label,bot.price(db,d),bot.available(db,d) if active else 0) for d,label in db.execute("SELECT id,title||' · '||name||' · '||term FROM catalog")]
+        rates=[(d,label,bot.price(db,d),bot.available(db,d) if active else 0,bot.held(db,d) if active else 0) for d,label in db.execute("SELECT id,title||' · '||name||' · '||term FROM catalog")]
         return render_template_string(PAGE,buyer=buyer,pending=pending,rates=rates,providers=PROVIDERS,
              csrf=session.get("csrf"),detail="Ключ и VIP" if bot.vip_chat(db) else "Только ключ"),200,{"Cache-Control":"no-store","X-Frame-Options":"DENY"}
 

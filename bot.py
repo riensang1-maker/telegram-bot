@@ -228,7 +228,9 @@ def held(db, days):
 
 
 def stock_label(db, days):
-    return f"{available(db, days)} шт."
+    reserved = held(db, days)
+    total = available(db, days) + reserved
+    return f"{total} шт." + (f" · в резерве {reserved}" if reserved else "")
 
 
 def price(db, days):
@@ -822,7 +824,7 @@ def handle(db, update, admin):
         expire_holds(db)
         item = db.execute("SELECT * FROM products WHERE file=? AND active=1", (VIP,)).fetchone()
         preview = not item and not db.execute("SELECT 1 FROM products WHERE file=?", (VIP,)).fetchone()
-        visible = item or (preview and db.execute("SELECT 1 FROM stock WHERE request IS NULL").fetchone())
+        visible = item or (preview and db.execute("SELECT 1 FROM stock WHERE request IS NULL OR request IN (SELECT -id FROM invoices WHERE charge IS NULL)").fetchone())
         if cmd == "/oxide" or cmd.startswith("cat:"):
             category = 1 if cmd == "/oxide" else int(cmd.split(":")[1])
             items = db.execute("SELECT * FROM catalog WHERE category=?",(category,)).fetchall()
@@ -859,8 +861,8 @@ def handle(db, update, admin):
                     if db.execute("""SELECT 1 FROM web_orders JOIN invoices USING(id)
                                      WHERE state='pending' AND buyer=? AND days=?""",(uid,days)).fetchone():
                         refresh.insert(0,button("Открыть мой счёт","crypto:pending","success"))
-                return card(f"💎 {mg.title(db,days)}\nВ наличии · 0 шт."
-                            "\nПопробуйте обновить чуть позже.", refresh)
+                return card(f"💎 {mg.title(db,days)}\nОстаток · {reserved} шт."
+                            "\nВсе ключи зарезервированы до оплаты или закрытия счёта.", refresh)
             return card(f"💎 {mg.title(db,days)}\n🔴 Ключи закончились.", refresh)
         unit = stars(cents)
         vip = bool(vip_chat(db))
@@ -889,7 +891,7 @@ def handle(db, update, admin):
         def cost(count):
             return " или ".join(([f"{unit*count} ⭐"] if len(methods)>len(providers) else []) +
                                ([f"{cents*count/100:.2f} USDT"] if providers else []))
-        result = card(f"💎 {mg.title(db,days)}\n🎮 {mg.variant(db,days)['title']}\n\n💵 За ключ · {cost(1)}\n🟢 В наличии · {stock} шт.\n\n📊 Итого · {cost(qty)}\n{detail}\n\nВыберите способ оплаты ниже 👇",
+        result = card(f"💎 {mg.title(db,days)}\n🎮 {mg.variant(db,days)['title']}\n\n💵 За ключ · {cost(1)}\n🟢 В наличии · {stock_label(db,days)}\n\n📊 Итого · {cost(qty)}\n{detail}\n\nВыберите способ оплаты ниже 👇",
                     [controls, *methods, button("← Назад", f"cat:{mg.variant(db,days)['category']}")])
         if edit_id:
             card_counts[(uid,edit_id)] = qty
