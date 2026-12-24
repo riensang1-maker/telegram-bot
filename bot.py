@@ -39,23 +39,30 @@ def open_store(path):
 
 
 CATALOG = ("🖥", "5282843764451195532")
+NAME_ICON = ("🥺", "5197545864276495943")
 CHECK = ("✔️", "5206607081334906820")
 CROSS = ("❌", "5210952531676504517")
 SUPPORT_ICON = ("☺️", "5440739140347907722")
 
 
-def send(chat, text, buttons=None, *, icon=None):
+def send(chat, text, buttons=None, *, icon=None, edit=None):
+    def display(**options):
+        if edit:
+            return api("editMessageText", chat_id=chat, message_id=edit, text=text, **options)
+        return api("sendMessage", chat_id=chat, text=text, **options)
+
     extra = {"reply_markup": {"inline_keyboard": buttons}} if buttons else {}
     if icon:
         emoji, custom_id = icon
-        text = f"{emoji} {text}"
-        entity = {"type": "custom_emoji", "offset": 0,
+        prefix = "FaustShop · Профиль\n\n" if icon == NAME_ICON else ""
+        text = f"{prefix}{emoji} {text}"
+        entity = {"type": "custom_emoji", "offset": len(prefix.encode("utf-16-le")) // 2,
                   "length": len(emoji.encode("utf-16-le")) // 2,
                   "custom_emoji_id": custom_id}
         extra["entities"] = [entity]
     styled = any("icon_custom_emoji_id" in key for row in buttons or [] for key in row)
     try:
-        return api("sendMessage", chat_id=chat, text=text, **extra)
+        return display(**extra)
     except urllib.error.HTTPError as error:
         if error.code != 400 or not (icon or styled):
             raise
@@ -69,7 +76,7 @@ def send(chat, text, buttons=None, *, icon=None):
                     emoji = CHECK[0] if custom == CHECK[1] else CROSS[0]
                     key["text"] = f"{emoji} {key['text']}"
         extra["reply_markup"] = {"inline_keyboard": plain}
-    return api("sendMessage", chat_id=chat, text=text, **extra)
+    return display(**extra)
 
 
 def button(label, action, style="primary"):
@@ -109,7 +116,7 @@ def total(cents, qty=1):
     return f"${cents * qty / 100:.2f} / {((cents * 462 + 50) // 100) * qty} ₸"
 
 
-def panel(db, admin, cmd, message, callback):
+def panel(db, admin, cmd, message, callback, show):
     back = [button("← В панель", "/admin")]
     def state(value):
         with db:
@@ -124,13 +131,13 @@ def panel(db, admin, cmd, message, callback):
             rows.append(button(f"{label} · {total(price(db,days))} · {available(db,days)} шт.", f"manage:{days}"))
         rows += [button("📣 Переслать клиентам", "broadcast"), button("Опубликовать товар", "/vip"),
                  button("Главное меню", "/start")]
-        return send(admin, "FaustShop · Управление\nВыберите срок для управления ключами и ценой.", rows)
+        return show(admin, "FaustShop · Управление\nВыберите срок для управления ключами и ценой.", rows)
     if cmd == "broadcast":
         state("broadcast")
-        return send(admin, "Пришлите одно сообщение для предпросмотра. Получатели — покупатели магазина.", back)
+        return show(admin, "Пришлите одно сообщение для предпросмотра. Получатели — покупатели магазина.", back)
     if cmd.startswith("publish:"):
         if cmd != step:
-            return send(admin, "Предпросмотр устарел.", back)
+            return show(admin, "Предпросмотр устарел.", back)
         state("")
         sent = failed = 0
         buyers = db.execute("SELECT DISTINCT buyer FROM sales WHERE refunded=0 AND buyer<>?", (admin,))
@@ -141,18 +148,18 @@ def panel(db, admin, cmd, message, callback):
             except OSError:
                 failed += 1
             time.sleep(.06)
-        return send(admin, f"Отправлено · {sent}\nОшибок · {failed}", back)
+        return show(admin, f"Отправлено · {sent}\nОшибок · {failed}", back)
     if cmd in ("/start", DIRECTION) or cmd.startswith("/"):
         state("")
         return False
     if callback and cmd.startswith(("manage:", "add:", "remove:", "price:")):
         action, value = cmd.split(":", 1)
         if value not in ("1","7"):
-            return send(admin, "Неверный срок.", back)
+            return show(admin, "Неверный срок.", back)
         days = int(value)
         if action == "manage":
             state("")
-            return send(admin, f"Phantom(Root) · {TERMS[days]}\nЦена · {total(price(db,days))}\nСвободно · {available(db,days)}",
+            return show(admin, f"Phantom(Root) · {TERMS[days]}\nЦена · {total(price(db,days))}\nСвободно · {available(db,days)}",
                         [button("➕ Пополнить ключи", f"add:{days}", "success"),
                          button("Удалить ключи", f"remove:{days}", "danger"),
                          button("Изменить цену", f"price:{days}")] + back)
@@ -160,7 +167,7 @@ def panel(db, admin, cmd, message, callback):
         prompts = {"add":"Пришлите ключи через пробел или с новой строки.",
                    "remove":"Пришлите точные значения свободных ключей для удаления.",
                    "price":"Введите цену в USD, например 3.50. Тенге пересчитываются автоматически."}
-        return send(admin, TERMS[days] + "\n" + prompts[action], back)
+        return show(admin, TERMS[days] + "\n" + prompts[action], back)
     if callback or not step or step.startswith("publish:"):
         return False
     if step == "broadcast":
@@ -169,14 +176,14 @@ def panel(db, admin, cmd, message, callback):
         api("forwardMessage", chat_id=admin, from_chat_id=admin, message_id=mid)
         state(f"publish:{mid}")
         count = db.execute("SELECT count(DISTINCT buyer) FROM sales WHERE refunded=0 AND buyer<>?", (admin,)).fetchone()[0]
-        return send(admin, f"Переслать покупателям? Получателей · {count}. Пересылка может показать автора.",
+        return show(admin, f"Переслать покупателям? Получателей · {count}. Пересылка может показать автора.",
                     [button("Подтвердить отправку", f"publish:{mid}", "success")] + back)
     action, days = step.split(":")
     days = int(days)
     if action == "price":
         value = cmd.strip().replace(",", ".")
         if not re.fullmatch(r"[0-9]{1,5}(?:[.][0-9]{1,2})?", value) or not Decimal(value):
-            return send(admin, "Нужна положительная цена с точностью до цента.", back)
+            return show(admin, "Нужна положительная цена с точностью до цента.", back)
         cents = int(Decimal(value)*100)
         with db:
             db.execute("UPDATE rates SET cents=? WHERE days=?", (cents,days))
@@ -184,14 +191,14 @@ def panel(db, admin, cmd, message, callback):
     else:
         keys = cmd.split()
         if not keys or any(len(k)>128 for k in keys):
-            return send(admin, "Введите ключи до 128 символов каждый.", back)
+            return show(admin, "Введите ключи до 128 символов каждый.", back)
         sql = ("INSERT OR IGNORE INTO stock(code,days) VALUES(?,?)" if action=="add" else
                "DELETE FROM stock WHERE code=? AND days=? AND request IS NULL")
         with db:
             changed = db.executemany(sql, [(k,days) for k in keys]).rowcount
         result = ("Добавлено" if action=="add" else "Удалено") + f" · {changed}"
     state("")
-    return send(admin, f"{TERMS[days]} · {result}\nСвободно · {available(db,days)}", back)
+    return show(admin, f"{TERMS[days]} · {result}\nСвободно · {available(db,days)}", back)
 
 
 def owns_vip(db, uid):
@@ -210,7 +217,7 @@ def deliver(db, buyer, charge, item):
         title = f"🔑 Phantom(Root) · {TERMS[entries[0][1]]}\n" + "\n".join(codes) if codes else "Phantom(Root) · VIP"
         send(buyer, title + "\n\nВступите с этого аккаунта. Ссылка действует час. Повторная выдача в /orders.",
              [[{"text": "Вступить в VIP-группу", "url": invite["invite_link"], "style": "success"}],
-              button("Выбрать направление", "/catalog")])
+              button("Каталог", "/catalog")])
     else:
         api("sendDocument", chat_id=buyer, document=item["file"], caption=item["title"])
     with db:
@@ -259,28 +266,50 @@ def handle(db, update, admin):
         cmd = cb["data"]
     if cb and cb.get("from", {}).get("id", uid) != uid:
         return
-    if uid == admin and panel(db, admin, cmd, m, bool(cb)) is not False:
+    if cmd.startswith("/start "):
+        cmd = "/start"
+    if not cb and cmd in ("/start", DIRECTION, PANEL):
+        notice = api("sendMessage", chat_id=uid, text="FaustShop · Меню",
+                     reply_markup={"remove_keyboard": True}, disable_notification=True)
+        for mid in (notice.get("message_id"), m.get("message_id")):
+            if isinstance(mid, int):
+                try:
+                    api("deleteMessage", chat_id=uid, message_id=mid)
+                except urllib.error.HTTPError:
+                    pass
+
+    def screen(chat, text, buttons=None, *, icon=None):
+        # Preserve delivered keys and their invite links.
+        protected = any("url" in key and "VIP" in key.get("text", "")
+                        for row in m.get("reply_markup", {}).get("inline_keyboard", []) for key in row)
+        mid = m.get("message_id") if cb and not protected else None
+        return send(chat, text, buttons, icon=icon, edit=mid)
+
+    if uid == admin and panel(db, admin, cmd, m, bool(cb), screen) is not False:
         return
-    if cmd == "/start" and not cb:
-        keyboard = [[{"text": DIRECTION}]]
-        if uid == admin:
-            keyboard.append([{"text": PANEL}])
-        api("sendMessage", chat_id=uid, text="FaustShop · Быстрое меню",
-            reply_markup={"keyboard": keyboard, "resize_keyboard": True, "is_persistent": True})
     if cmd == DIRECTION:
         cmd = "/catalog"
     if cmd == "/id":
         return send(uid, str(uid))
     back = button("← Главное меню", "/start")
     if cmd == "/paysupport":
-        return send(uid, "Помощь\n\nВыберите Phantom(root) в каталоге и оставьте заявку. После одобрения откройте ссылку с этого аккаунта.\n\nПоддержка " + os.environ["SUPPORT"], [back], icon=SUPPORT_ICON)
+        return screen(uid, "Помощь\n\nВыберите Phantom(root) в каталоге и оставьте заявку. После одобрения откройте ссылку с этого аккаунта.\n\nПоддержка " + os.environ["SUPPORT"], [button("← Профиль", "/profile")], icon=SUPPORT_ICON)
     if cmd == "/profile":
         name = (cb or m).get("from", {}).get("first_name", "Гость")
         status = "активен" if owns_vip(db, uid) else "нет доступа"
         if db.execute("SELECT 1 FROM requests WHERE buyer=?", (uid,)).fetchone():
             status = "заявка на рассмотрении"
-        return send(uid, f"FaustShop · Профиль\n\nИмя · {name}\nTelegram ID · {uid}\nVIP · {status}",
-                    [button("🎁 Мои покупки", "/orders"), back], icon=SUPPORT_ICON)
+        rows = [button("🎁 Мои покупки", "/orders"), button("💬 Помощь", "/paysupport")]
+        channel = os.getenv("CHANNEL_URL")
+        if channel is None:
+            path = Path(__file__).with_name(".env.channel")
+            channel = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+        if channel.startswith("https://t.me/"):
+            rows.append([{"text": "📢 Наш канал", "url": channel, "style": "primary"}])
+        if uid == admin:
+            rows.append(button(PANEL, "/admin"))
+        return screen(uid, f"Имя · {name}\nTelegram ID · {uid}\nVIP · {status}",
+                      rows + [back], icon=NAME_ICON)
     if uid == admin and cmd == "/vip":
         group = os.getenv("VIP_CHAT_ID", "")
         if not (group.startswith("-") and group[1:].isdigit()):
@@ -327,35 +356,35 @@ def handle(db, update, admin):
         return send(uid, f"Добавлено ключей · {added}\nДоступно · {available(db)}",
                     [button("Открыть каталог", "/catalog")])
     if cmd == "/catalog":
-        return send(uid, "FaustShop · Выберите направление",
+        return screen(uid, "FaustShop · Каталог",
                     [button("🎮 Oxide Survival Island", "/oxide"), back], icon=CATALOG)
     if cmd in ("/oxide", "/access") or cmd.startswith(("qty:", "item:")):
         item = db.execute("SELECT * FROM products WHERE file=? AND active=1", (VIP,)).fetchone()
         if cmd == "/oxide":
             rows = [button(f"🔑 Phantom(Root) · {label} · ${price(db,d)/100:.2f} · {available(db,d)} шт.",
                            f"qty:{d}:1") for d,label in TERMS.items()] if item else []
-            return send(uid, "Oxide Survival Island · Выберите товар" if rows else "Каталог пока пуст.",
+            return screen(uid, "Oxide Survival Island · Выберите товар" if rows else "Каталог пока пуст.",
                         rows + [button("← Назад", "/catalog")])
         if cmd == "/access":
             cmd = "qty:1:1"
         parts = cmd.split(":")
         if not item or len(parts)<3 or parts[1] not in ("1","7") or not re.fullmatch("[0-9]{1,2}",parts[2]):
-            return send(uid, "Обновите каталог.", [button("Обновить", "/oxide")])
+            return screen(uid, "Обновите каталог.", [button("Обновить", "/oxide")])
         days, qty = map(int, parts[1:3])
         cents = price(db,days)
         stock = available(db,days)
         refresh = [button("Обновить", f"qty:{days}:1"), button("← Назад", "/oxide")]
         if not stock:
-            return send(uid, f"Phantom(Root) · {TERMS[days]} · Ключи закончились.", refresh)
+            return screen(uid, f"Phantom(Root) · {TERMS[days]} · Ключи закончились.", refresh)
         if parts[0] == "qty":
             qty = max(1, min(qty, stock, 10))
             controls = [button(label, f"qty:{days}:{n}")[0] for label,n in
                         (("−",qty-1),(f"{qty} шт.",qty),("+",qty+1))]
-            return send(uid, f"🔑 Phantom(Root) · {TERMS[days]}\nOxide Survival Island\n\nЗа ключ · {total(cents)}\nВ наличии · {stock} шт.\n\nИтого · {total(cents,qty)}\nКлючи и вход в VIP-группу после одобрения. Оплата в боте отключена.",
+            return screen(uid, f"🔑 Phantom(Root) · {TERMS[days]}\nOxide Survival Island\n\nЗа ключ · {total(cents)}\nВ наличии · {stock} шт.\n\nИтого · {total(cents,qty)}\nКлючи и вход в VIP-группу после одобрения. Оплата в боте отключена.",
                         [controls, button("Оставить заявку", f"item:{days}:{qty}:{item['id']}:{cents}", "success"),
                          button("← Назад", "/oxide")])
         if parts[3:] != [str(item["id"]), str(cents)] or not 1 <= qty <= 10:
-            return send(uid, "Обновите карточку товара.", refresh)
+            return screen(uid, "Обновите карточку товара.", refresh)
         if db.execute("SELECT 1 FROM requests WHERE buyer=?", (uid,)).fetchone():
             return send(uid, "Заявка уже на рассмотрении.", [back])
         with db:
@@ -384,26 +413,23 @@ def handle(db, update, admin):
         rows = db.execute("""SELECT sales.rowid AS num,title FROM products JOIN sales ON product=id
                              WHERE buyer=? AND refunded=0 ORDER BY num DESC""", (uid,))
         buttons = [button(f"№{r['num']} · {r['title']}", f"order:{r['num']}") for r in rows]
-        return send(uid, "Мои покупки" if buttons else "Покупок пока нет.", buttons+[back])
-    rows = [button("🔑 Получить ключ", "/orders", "success"),
-            button("🖥 Каталог", "/catalog"),
-            button("☺️ Профиль", "/profile", "success"), button("💬 Помощь", "/paysupport")]
-    channel = os.getenv("CHANNEL_URL")
-    if channel is None:
-        path = Path(__file__).with_name(".env.channel")
-        channel = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
-    if channel.startswith("https://t.me/"):
-        rows.append([{"text": "📢 Наш канал", "url": channel, "style": "primary"}])
-    intro = "Добро пожаловать в FaustShop!\n\nPhantom(Root) · Ключ на 1 или 7 дней и VIP-группа\n\nЗдесь можно оставить заявку и проверить её статус в профиле."
-    if uid == admin:
-        rows.append(button(PANEL, "/admin"))
-    send(uid, intro, rows, icon=CATALOG)
+        return screen(uid, "Мои покупки" if buttons else "Покупок пока нет.", buttons+[button("← Профиль", "/profile")])
+    rows = [button("🖥 Каталог", "/catalog"), button("☺️ Профиль", "/profile", "success")]
+    screen(uid, "Добро пожаловать в FaustShop!\n\nPhantom(Root) · Ключ на 1 или 7 дней и VIP-группа", rows, icon=CATALOG)
 
 
 if __name__ == "__main__":
     admin = int(os.getenv("ADMIN_ID") or Path(__file__).with_name(".env.admin").read_text().strip())
     if not os.getenv("BOT_TOKEN") or not os.getenv("SUPPORT"):
         raise SystemExit("Задайте BOT_TOKEN и SUPPORT")
+    try:
+        api("setMyCommands", scope={"type": "all_private_chats"}, commands=[
+            {"command": "catalog", "description": "Каталог"},
+            {"command": "profile", "description": "Профиль"},
+            {"command": "start", "description": "Главное меню"}])
+        print("Команды Telegram обновлены", flush=True)
+    except OSError:
+        print("Не удалось обновить команды", flush=True)
     db = open_store("shop.db")
     offset = (db.execute("SELECT offset FROM cursor_state").fetchone() or [0])[0]
     while True:

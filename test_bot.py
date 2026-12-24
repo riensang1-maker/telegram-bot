@@ -95,7 +95,14 @@ class Shop(unittest.TestCase):
         bot.handle(db, {"message":{"chat":{"id":2,"type":"private"}, "text":"/start"}}, 1)
         data = api.call_args.kwargs
         self.assertIn("FaustShop", data["text"])
-        self.assertEqual(data["reply_markup"]["inline_keyboard"][-1][0]["url"], "https://t.me/+example")
+        self.assertEqual([r[0]["callback_data"] for r in data["reply_markup"]["inline_keyboard"]], ["/catalog","/profile"])
+        bot.handle(db, {"callback_query":{"id":"a","message":{"message_id":7,"chat":{"id":2,"type":"private"}},"from":{"id":2,"first_name":"Test"},"data":"/profile"}}, 1)
+        self.assertEqual(api.call_args.args[0], "editMessageText")
+        data = api.call_args.kwargs
+        self.assertEqual(data["message_id"], 7)
+        self.assertIn("🥺 Имя · Test", data["text"])
+        self.assertEqual(data["entities"][0]["custom_emoji_id"], "5197545864276495943")
+        self.assertEqual(data["reply_markup"]["inline_keyboard"][2][0]["url"], "https://t.me/+example")
         db.close()
 
     @patch.dict("os.environ", VIP_CHAT_ID="-123")
@@ -109,8 +116,7 @@ class Shop(unittest.TestCase):
             update = {"callback_query":{"message":m,"from":{"id":uid},"data":cmd,"id":"q"}} if cb else {"message":m}
             bot.handle(db, update, 1)
         run(2, "/start")
-        keyboard = api.call_args_list[-2].kwargs["reply_markup"]["keyboard"]
-        self.assertEqual(keyboard, [[{"text":bot.DIRECTION}]])
+        self.assertTrue(api.call_args_list[0].kwargs["reply_markup"]["remove_keyboard"])
         run(2,"add:7",True)
         run(2,"TEST")
         self.assertEqual(bot.available(db,7),0)
