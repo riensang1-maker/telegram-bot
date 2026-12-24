@@ -25,6 +25,7 @@ def open_store(path):
     CREATE TABLE IF NOT EXISTS invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,
         payload TEXT UNIQUE, buyer INTEGER, days INTEGER, qty INTEGER, amount INTEGER,
         vip INTEGER, expires REAL, checkout TEXT, charge TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS vip_group(id INTEGER PRIMARY KEY CHECK(id=1), chat INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS flow(owner INTEGER PRIMARY KEY, step TEXT);
     CREATE TABLE IF NOT EXISTS rates(days INTEGER PRIMARY KEY, cents INTEGER);
     INSERT OR IGNORE INTO rates VALUES(1,70),(7,350);
@@ -276,7 +277,7 @@ def checkout(db, q):
         row = db.execute("SELECT * FROM invoices WHERE payload=?", (q["invoice_payload"],)).fetchone()
         ok = False
         if (row and matches(row, q["from"]["id"], q) and not row["charge"]
-                and row["expires"] > time.time() and row["vip"] == bool(os.getenv("VIP_CHAT_ID"))
+                and row["expires"] > time.time() and row["vip"] == bool(vip_chat(db))
                 and row["amount"] == stars(price(db,row["days"])) * row["qty"]
                 and db.execute("SELECT 1 FROM products WHERE file=? AND active=1", (VIP,)).fetchone()):
             if row["checkout"]:
@@ -329,7 +330,7 @@ def deliver(db, buyer, charge, item):
         rows = [button("Каталог", "/catalog")]
         if not order or order["vip"]:
             try:
-                invite = api("createChatInviteLink", chat_id=int(os.environ["VIP_CHAT_ID"]),
+                invite = api("createChatInviteLink", chat_id=int(vip_chat(db)),
                              creates_join_request=True, expire_date=int(time.time()) + 3600)
                 rows.insert(0,[{"text":"Вступить в VIP-группу","url":invite["invite_link"],"style":"success"}])
                 title += "\n\nСсылка действует час."
@@ -359,12 +360,41 @@ def handle(db, update, admin):
         pass
 
 
+def vip_chat(db):
+    row = db.execute("SELECT chat FROM vip_group WHERE id=1").fetchone()
+    return str(row[0]) if row else os.getenv("VIP_CHAT_ID", "")
+
+
+def bind_vip(db, message, admin):
+    if message.get("from", {}).get("id") != admin or message.get("sender_chat"):
+        return
+    group = message["chat"]["id"]
+    if vip_chat(db) and vip_chat(db) != str(group):
+        return send(admin, "Уже подключена другая VIP-группа. Привязка сохранена.")
+    owner = api("getChatMember", chat_id=group, user_id=admin)
+    if owner["status"] not in ("administrator", "creator"):
+        return send(admin, "Для привязки нужны права администратора группы.")
+    bot_id = api("getMe")["id"]
+    member = api("getChatMember", chat_id=group, user_id=bot_id)
+    if member["status"] != "administrator" or not member.get("can_invite_users"):
+        return send(admin, "Назначьте бота администратором с правом приглашать участников и повторите /bindvip в группе.")
+    with db:
+        db.execute("INSERT OR IGNORE INTO vip_group VALUES(1,?)", (group,))
+    print("VIP group linked", flush=True)
+    return send(admin, "VIP-группа подключена. В новых заказах вместе с ключами будет кнопка вступления.", icon=CHECK)
+
+
 def process_update(db, update, admin):
+    message = update.get("message", {})
+    if message.get("chat", {}).get("type") in ("group", "supergroup"):
+        if message.get("text", "").strip().lower() in ("/bindvip", "/bindvip@faustshop_agent"):
+            return bind_vip(db, message, admin)
+        return
     request = update.get("chat_join_request")
     if request:
         group = request["chat"]["id"]
         user = request["from"]["id"]
-        if str(group) == os.getenv("VIP_CHAT_ID") and owns_vip(db, user):
+        if str(group) == vip_chat(db) and owns_vip(db, user):
             api("approveChatJoinRequest", chat_id=group, user_id=user)
         return
     q = update.get("pre_checkout_query")
@@ -429,9 +459,9 @@ def process_update(db, update, admin):
         return send(uid, f"FaustShop · Профиль\n\nИмя · {name}\nTelegram ID · {uid}\nVIP · {status}",
                       rows + [back], icon=NAME_ICON)
     if uid == admin and cmd == "/vip":
-        group = os.getenv("VIP_CHAT_ID", "")
+        group = vip_chat(db)
         if not (group.startswith("-") and group[1:].isdigit()):
-            return send(uid, "Задайте VIP_CHAT_ID.")
+            return send(uid, "Отправьте /bindvip@FaustShop_agent в VIP-группу.")
         member = api("getChatMember", chat_id=int(group), user_id=api("getMe")["id"])
         if not member.get("can_invite_users"):
             return send(uid, "Дайте боту право приглашать участников.")
@@ -498,7 +528,7 @@ def process_update(db, update, admin):
         if not stock:
             return send(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🔴 Ключи закончились.", refresh)
         unit = stars(cents)
-        vip = bool(os.getenv("VIP_CHAT_ID"))
+        vip = bool(vip_chat(db))
         detail = "Ключи и VIP-группа" if vip else "Только ключи, без VIP-группы"
         if parts[0] == "qty":
             qty = max(1, min(qty, stock, 10))

@@ -245,3 +245,23 @@ class Shop(unittest.TestCase):
             "successful_payment":dict(data,telegram_payment_charge_id="late")}},1)
         api.assert_any_call("refundStarPayment", user_id=2, telegram_payment_charge_id="late")
         db.close()
+
+    @patch.dict("os.environ", VIP_CHAT_ID="")
+    @patch("bot.api")
+    def test_bind_vip(self, api):
+        db = bot.open_store(":memory:")
+        def bind(user, group=-42):
+            bot.handle(db, {"message":{"chat":{"type":"supergroup","id":group},
+                       "from":{"id":user},"text":"/bindvip@FaustShop_agent"}}, 1)
+        bind(2)
+        api.assert_not_called()
+        api.side_effect = [{"status":"creator"},{"id":5},{"status":"member"},None,
+                           {"status":"administrator"},{"id":5},
+                           {"status":"administrator","can_invite_users":True},None,None]
+        bind(1)
+        self.assertFalse(bot.vip_chat(db))
+        bind(1)
+        self.assertEqual(bot.vip_chat(db), "-42")
+        bind(1,-55)
+        self.assertEqual(bot.vip_chat(db), "-42")
+        db.close()
