@@ -50,3 +50,27 @@ class Shop(unittest.TestCase):
         self.assertNotIn("entities", data)
         self.assertEqual(data["text"], "🖥 Каталог")
         self.assertIn("reply_markup", data)
+
+    @patch.dict("os.environ", VIP_CHAT_ID="-123")
+    @patch("bot.api")
+    def test_vip(self, api):
+        db = bot.open_store(":memory:")
+        api.side_effect = [{"id": 5}, {"can_invite_users": True}, None,
+                           {"invite_link": "https://t.me/+example"}, None, None]
+        bot.handle(db, {"message": {"chat": {"id": 1, "type": "private"}, "text": "/vip 40"}}, 1)
+        payment = dict(invoice_payload="item:1", currency="XTR", total_amount=40,
+                       telegram_payment_charge_id="vip-test")
+        chat = {"id": 2, "type": "private"}
+        bot.handle(db, {"message": {"chat": chat, "successful_payment": payment}}, 1)
+        self.assertTrue(api.call_args_list[3].kwargs["creates_join_request"])
+        def join(user, group=-123):
+            bot.handle(db, {"chat_join_request": {"chat": {"id": group}, "from": {"id": user}}}, 1)
+        join(3)
+        join(2, -999)
+        self.assertEqual(api.call_count, 5)
+        join(2)
+        api.assert_called_with("approveChatJoinRequest", chat_id=-123, user_id=2)
+        bot.handle(db, {"message": {"chat": chat, "refunded_payment": payment}}, 1)
+        join(2)
+        self.assertEqual(api.call_count, 6)
+        db.close()

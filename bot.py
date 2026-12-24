@@ -60,17 +60,41 @@ def valid(item, payment):
     return bool(item and payment["currency"] == "XTR" and payment["total_amount"] == item["price"])
 
 
+VIP = "vip:phantom"
+REFERENCE = "≈ $0.61 / 282 ₸"
+
+
+def owns_vip(db, uid):
+    return db.execute("""SELECT 1 FROM sales JOIN products ON product=id
+                         WHERE buyer=? AND file=? AND refunded=0""", (uid, VIP)).fetchone() is not None
+
+
 def deliver(db, buyer, charge, item):
-    api("sendDocument", chat_id=buyer, document=item["file"], caption=item["title"])
+    if item["file"] == VIP:
+        invite = api("createChatInviteLink", chat_id=int(os.environ["VIP_CHAT_ID"]),
+                     creates_join_request=True, expire_date=int(time.time()) + 3600)
+        send(buyer, "Phantom(root) · Подайте заявку с аккаунта покупателя. Ссылка действует час. Новая ссылка доступна в /orders.",
+             [[{"text": "Вступить в VIP-группу", "url": invite["invite_link"]}]])
+    else:
+        api("sendDocument", chat_id=buyer, document=item["file"], caption=item["title"])
     with db:
         db.execute("UPDATE sales SET delivered=1 WHERE charge=?", (charge,))
 
 
 def handle(db, update, admin):
+    request = update.get("chat_join_request")
+    if request:
+        group = request["chat"]["id"]
+        user = request["from"]["id"]
+        if str(group) == os.getenv("VIP_CHAT_ID") and owns_vip(db, user):
+            api("approveChatJoinRequest", chat_id=group, user_id=user)
+        return
     q = update.get("pre_checkout_query")
     if q:
         item = product(db, q["invoice_payload"])
         ok = valid(item, q) and bool(item["active"])
+        if ok and item["file"] == VIP:
+            ok = bool(os.getenv("VIP_CHAT_ID")) and not owns_vip(db, q["from"]["id"])
         api("answerPreCheckoutQuery", pre_checkout_query_id=q["id"], ok=ok,
             **({} if ok else {"error_message": "Товар недоступен. Обновите каталог."}))
         return
@@ -105,6 +129,20 @@ def handle(db, update, admin):
         return send(uid, str(uid))
     if cmd == "/paysupport":
         return send(uid, "По вопросам оплаты и возврата пишите " + os.environ["SUPPORT"], icon=SUPPORT_ICON)
+    if uid == admin and cmd.startswith("/vip "):
+        price = cmd[5:].strip()
+        group = os.getenv("VIP_CHAT_ID", "")
+        if not (group.startswith("-") and group[1:].isdigit() and price.isdecimal()
+                and len(price) <= 5 and 1 <= int(price) <= 10000):
+            return send(uid, "Задайте VIP_CHAT_ID и отправьте /vip с ценой в Stars.")
+        member = api("getChatMember", chat_id=int(group), user_id=api("getMe")["id"])
+        if not member.get("can_invite_users"):
+            return send(uid, "Дайте боту право приглашать участников в VIP-группу.")
+        with db:
+            db.execute("UPDATE products SET active=0 WHERE file=?", (VIP,))
+            pid = db.execute("INSERT INTO products(title,price,file) VALUES(?,?,?)",
+                             ("Phantom(root)", int(price), VIP)).lastrowid
+        return send(uid, f"Phantom(root) опубликован. Снять с продажи /hide {pid}")
     if uid == admin and "document" in m:
         price, _, title = m.get("caption", "").partition(" ")
         if not (price.isascii() and price.isdigit() and len(price)<=5 and
@@ -122,8 +160,13 @@ def handle(db, update, admin):
         item = product(db, cmd)
         if not item or not item["active"]:
             return send(uid, "Товар снят с продажи. /start")
+        description = "После оплаты бот пришлёт файл в этот чат. Поддержка /paysupport"
+        if item["file"] == VIP:
+            if owns_vip(db, uid):
+                return send(uid, "Доступ уже куплен. Получить ссылку /orders")
+            description = f"VIP-группа · Разовый платёж. Ориентир {REFERENCE}. Оплата в Stars. После оплаты подайте заявку по ссылке. /paysupport"
         return api("sendInvoice", chat_id=uid, title=item["title"],
-                   description="После оплаты бот пришлёт файл в этот чат. Поддержка /paysupport",
+                   description=description,
                    payload=cmd, provider_token="", currency="XTR", start_parameter="shop",
                    prices=[{"label": item["title"], "amount": item["price"]}])
     if cmd.startswith("get:"):
@@ -136,10 +179,12 @@ def handle(db, update, admin):
         rows = db.execute("""SELECT DISTINCT id,title FROM products JOIN sales ON product=id
                              WHERE buyer=? AND refunded=0""", (uid,))
         buttons = [button(r["title"], f"get:{r['id']}") for r in rows]
-        return send(uid, "Скачать ещё раз" if buttons else "Покупок пока нет.", buttons+[button("Каталог","/start")])
+        return send(uid, "Получить покупку" if buttons else "Покупок пока нет.", buttons+[button("Каталог","/start")])
     buttons = [button(f"{r['title']} · {r['price']} ⭐", f"item:{r['id']}")
                for r in db.execute("SELECT * FROM products WHERE active=1 ORDER BY id DESC")]
     intro = "Выберите товар" if buttons else "Витрина пока пуста"
+    if db.execute("SELECT 1 FROM products WHERE active=1 AND file=?", (VIP,)).fetchone():
+        intro += f"\nPhantom(root) · VIP-группа · {REFERENCE}\nОплата в Stars по цене на кнопке."
     if uid == admin:
         intro += "\nДля публикации отправьте файл с подписью «50 Название»."
     send(uid, intro, buttons+[button("Мои покупки","/orders"),button("Поддержка","/paysupport")], icon=CATALOG)
@@ -154,7 +199,7 @@ if __name__ == "__main__":
     while True:
         try:
             updates = api("getUpdates", offset=offset, timeout=25,
-                          allowed_updates=["message","callback_query","pre_checkout_query"])
+                          allowed_updates=["message","callback_query","pre_checkout_query","chat_join_request"])
             for update in updates:
                 try:
                     handle(db, update, admin)
