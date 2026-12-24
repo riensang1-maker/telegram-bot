@@ -164,7 +164,8 @@ class Shop(unittest.TestCase):
         def view(cmd):
             bot.handle(db, {"message":{"chat":{"id":2,"type":"private"},"text":cmd}}, 1)
             return api.call_args.kwargs
-        self.assertIn("1 шт.", view("/oxide")["reply_markup"]["inline_keyboard"][0][0]["text"])
+        rows = view("/oxide")["reply_markup"]["inline_keyboard"]
+        self.assertEqual([r[0]["text"] for r in rows[:2]], ["1 день · 1 шт.", "7 дней · 0 шт."])
         self.assertIn("В наличии · 1", view("qty:1:1")["text"])
         self.assertIn("Обновите", view("item:1:1:1:70")["text"])
         db.execute("UPDATE products SET active=0 WHERE file=?", (bot.VIP,))
