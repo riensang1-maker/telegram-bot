@@ -130,3 +130,41 @@ class Checkout(unittest.TestCase):
             web.settle(db,row)
         self.assertEqual(bot.stock_label(db,1),"1 шт.")
         db.close()
+
+    @patch.dict(os.environ,CRYPTO_PAY_TOKEN="test",XROCKET_TOKEN="test")
+    @patch("web.create",return_value=("123","https://t.me/test"))
+    @patch("bot.api")
+    @patch("web.call")
+    @patch("web.status")
+    def test_cancel(self,status,call,api,create):
+        for provider in web.PROVIDERS:
+            db=bot.open_store(":memory:")
+            web.init(db)
+            with db:
+                db.execute("INSERT INTO products(title,file) VALUES('Phantom',?)",(bot.VIP,))
+                db.execute("INSERT INTO stock(code) VALUES('TEST')")
+            web.reserve(db,42,provider,1,70)
+            def run(uid,cmd):
+                bot.handle(db,{"callback_query":{"id":"a","from":{"id":uid},"data":cmd,
+                       "message":{"chat":{"id":uid,"type":"private"},"message_id":7}}},1)
+                return api.call_args.kwargs["text"]
+            call.reset_mock()
+            run(43,"confirm_cancel:1")
+            run(42,"cancel:1")
+            status.return_value="paid"
+            run(42,"confirm_cancel:1")
+            status.return_value="partially_paid"
+            run(42,"confirm_cancel:1")
+            call.assert_not_called()
+            status.return_value="active"
+            call.side_effect=TimeoutError()
+            run(42,"confirm_cancel:1")
+            self.assertEqual(bot.available(db),0)
+            call.side_effect=None
+            call.return_value=True
+            self.assertIn("закрыт",run(42,"confirm_cancel:1"))
+            self.assertEqual(bot.available(db),1)
+            self.assertEqual(db.execute("select state from web_orders").fetchone()[0],"cancelled")
+            self.assertIn("не найден",run(42,"confirm_cancel:1"))
+            self.assertEqual(call.call_count,2)
+            db.close()

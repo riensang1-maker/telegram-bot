@@ -313,3 +313,41 @@ class Shop(unittest.TestCase):
             self.assertEqual([c.args[0] for c in api.call_args_list],["answerCallbackQuery","editMessageText"])
             self.assertEqual(api.call_args.kwargs["message_id"],77)
         db.close()
+
+    @patch("bot.api")
+    def test_stock_alerts(self,api):
+        db=bot.open_store(":memory:")
+        def watch(uid,cmd):
+            bot.handle(db,{"message":{"chat":{"id":uid,"type":"private"},"text":cmd}},1)
+        watch(2,"watch:7")
+        watch(2,"watch:7")
+        watch(3,"watch:7")
+        watch(3,"unwatch:7")
+        api.reset_mock()
+        db.execute("INSERT INTO stock(code,days) VALUES('a',1)")
+        bot.notify_stock(db)
+        api.assert_not_called()
+        db.execute("INSERT INTO stock(code,days) VALUES('b',7)")
+        bot.notify_stock(db)
+        bot.notify_stock(db)
+        self.assertEqual(api.call_count,1)
+        self.assertEqual(api.call_args.kwargs["chat_id"],2)
+        db.close()
+
+    @patch("bot.api")
+    def test_stats(self,api):
+        db=bot.open_store(":memory:")
+        for charge,amount in [("fs:1",110),("web:2",70),("fs:3",999)]:
+            db.execute("INSERT INTO invoices(payload,charge,qty,amount) VALUES(?,?,?,?)",
+                       (charge,charge,2 if amount==110 else 1,amount))
+            db.execute("INSERT INTO sales(charge,refunded) VALUES(?,?)",(charge,amount==999))
+        db.execute("UPDATE sale_times SET paid_at=paid_at-172800 WHERE charge='web:2'")
+        today=bot.sales_summary(db,"1")[0]
+        self.assertIn("110 Stars",today)
+        self.assertIn("0.00 USDT",today)
+        week=bot.sales_summary(db,"7")[0]
+        self.assertIn("0.70 USDT",week)
+        self.assertIn("Ключей · 3",week)
+        bot.handle(db,{"message":{"chat":{"id":2,"type":"private"},"text":"stats:7"}},1)
+        self.assertNotIn("Продажи",api.call_args.kwargs["text"])
+        db.close()

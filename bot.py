@@ -38,6 +38,12 @@ def open_store(path):
     CREATE TABLE IF NOT EXISTS sales(
         charge TEXT PRIMARY KEY, buyer INTEGER, product INTEGER,
         delivered INTEGER DEFAULT 0, refunded INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS sale_times(charge TEXT PRIMARY KEY, paid_at INTEGER NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS record_paid_time AFTER INSERT ON sales
+    BEGIN
+        INSERT OR IGNORE INTO sale_times VALUES(NEW.charge, cast(strftime('%s','now') as integer));
+    END;
+    CREATE TABLE IF NOT EXISTS watchers(buyer INTEGER, days INTEGER, PRIMARY KEY(buyer,days));
     CREATE TABLE IF NOT EXISTS cursor_state(id INTEGER PRIMARY KEY, offset INTEGER);
     """)
     if "days" not in {r["name"] for r in db.execute("PRAGMA table_info(stock)")}:
@@ -181,6 +187,54 @@ def total(cents, qty=1):
     return f"{stars(cents)*qty} ⭐ · ${cents * qty / 100:.2f} / {((cents * 462 + 50) // 100) * qty} ₸"
 
 
+def sales_summary(db, period):
+    spans = {"1": "24 часа", "7": "7 дней", "30": "30 дней", "all": "Всё время"}
+    since = int(time.time()) - int(period)*86400 if period != "all" else 0
+    rows = db.execute("""SELECT i.payload, i.qty, i.amount, s.delivered
+        FROM sales s JOIN invoices i ON i.charge=s.charge
+        LEFT JOIN sale_times t ON s.charge=t.charge
+        WHERE s.refunded=0 AND coalesce(t.paid_at,0)>=?""", (since,)).fetchall()
+    stars_total = sum(r["amount"] for r in rows if r["payload"].startswith("fs:"))
+    usdt = sum(r["amount"] for r in rows if r["payload"].startswith("web:"))
+    summary = (f"📊 Продажи · {spans[period]}\n\nОплачено заказов · {len(rows)}"
+               f"\nКлючей · {sum(r['qty'] for r in rows)}"
+               f"\nОжидают выдачи · {sum(not r['delivered'] for r in rows)}"
+               f"\n\nСумма до комиссий\n⭐ {stars_total} Stars\n💵 {usdt/100:.2f} USDT")
+    options = [button(label, "stats:"+key)[0] for key,label in spans.items()]
+    return summary, [options[:2],options[2:],button("← В панель","/admin")]
+
+
+def notify_stock(db):
+    if db.execute("SELECT 1 FROM products WHERE file=?", (VIP,)).fetchone() and not db.execute(
+            "SELECT 1 FROM products WHERE file=? AND active=1",(VIP,)).fetchone():
+        return
+    for uid,days in db.execute("SELECT buyer,days FROM watchers").fetchall():
+        if not available(db,days):
+            continue
+        try:
+            send(uid, f"Phantom(Root) · {TERMS[days]} снова в наличии.",
+                 [button("Открыть товар",f"qty:{days}:1","success")], icon=CHECK)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 403:
+                continue
+        except OSError:
+            continue
+        with db:
+            db.execute("DELETE FROM watchers WHERE buyer=? AND days=?", (uid,days))
+        time.sleep(.06)
+
+
+def stock_worker():
+    db = open_store("shop.db")
+    while True:
+        try:
+            expire_holds(db)
+            notify_stock(db)
+        except sqlite3.Error:
+            print("Не удалось проверить остатки", flush=True)
+        time.sleep(10)
+
+
 def panel(db, admin, cmd, message, callback, show):
     back = [button("← В панель", "/admin")]
     def state(value):
@@ -189,12 +243,15 @@ def panel(db, admin, cmd, message, callback, show):
 
     pending = db.execute("SELECT step FROM flow WHERE owner=?", (admin,)).fetchone()
     step = pending[0] if pending else ""
+    if cmd in ("stats:1", "stats:7", "stats:30", "stats:all"):
+        state("")
+        return show(admin, *sales_summary(db,cmd.split(":")[1]))
     if cmd in ("/admin", PANEL):
         state("")
         rows = []
         for days, label in TERMS.items():
             rows.append(button(f"{label} · {total(price(db,days))} · {available(db,days)} шт.", f"manage:{days}"))
-        rows += [button("📣 Переслать клиентам", "broadcast"), button("Опубликовать товар", "/vip"),
+        rows += [button("📊 Статистика","stats:1"),button("📣 Переслать клиентам", "broadcast"), button("Опубликовать товар", "/vip"),
                  button("Главное меню", "/start")]
         return show(admin, "FaustShop · Управление\nВыберите срок для управления ключами и ценой.", rows)
     if cmd == "broadcast":
@@ -400,10 +457,15 @@ def crypto_order(db, uid, cmd, show):
             return show(uid, "Счёт не создан. Обновите остаток и цену или выберите другой способ оплаты.",
                         [button("Обновить",f"qty:{days}:1"),button("Помощь","/paysupport")])
         amount = cents * qty
+    order = db.execute("""SELECT id FROM web_orders JOIN invoices USING(id)
+                        WHERE buyer=? AND link=? AND state='pending'""", (uid,link)).fetchone()
+    if not order:
+        return show(uid, "Счёт закрыт. Проверьте покупки.", [button("Мои покупки","/orders")])
     return show(uid, f"💎 Phantom(Root) · {TERMS[days]} · {qty} шт.\n\n💵 К оплате · {amount/100:.2f} USDT\nСпособ оплаты · {provider}"
                 "\n\nСчёт действует 15 минут с момента создания."
                 "\nПосле подтверждения оплаты ключи придут в этот чат.",
                 [[{"text":f"Оплатить через {provider}", "url":link, "style":"success"}],
+                 button("Отменить счёт", f"cancel:{order['id']}", "danger"),
                  button("Мои покупки", "/orders"),button("← Назад", "/oxide")])
 
 
@@ -492,10 +554,41 @@ def handle(db, update, admin):
     if cmd.startswith("/start "):
         cmd = "/start"
     show = menu_sender(cb)
+    back = button("← Главное меню", "/start")
     if uid == admin and panel(db, admin, cmd, m, bool(cb), show) is not False:
         return
     if cmd == DIRECTION:
         cmd = "/catalog"
+    if re.fullmatch(r"(watch|unwatch):[17]",cmd):
+        days = int(cmd[-1])
+        with db:
+            if cmd.startswith("unwatch:"):
+                db.execute("DELETE FROM watchers WHERE buyer=? AND days=?", (uid,days))
+                return show(uid,"Уведомление отключено.",[back])
+            if available(db,days):
+                return show(uid,"Ключи уже доступны.",[button("Открыть товар",f"qty:{days}:1")])
+            db.execute("INSERT OR IGNORE INTO watchers VALUES(?,?)",(uid,days))
+        return show(uid, f"Сообщу один раз, когда появятся ключи на {TERMS[days]}.",
+                    [button("Отключить уведомление",f"unwatch:{days}"),back])
+    if re.fullmatch(r"(cancel|confirm_cancel):[0-9]{1,18}",cmd) and any(os.getenv(k) for k in CRYPTO.values()):
+        import web
+        web.init(db)
+        oid = int(cmd.split(":")[1])
+        row = db.execute("""SELECT * FROM web_orders JOIN invoices USING(id)
+                            WHERE id=? AND buyer=? AND state='pending'""",(oid,uid)).fetchone()
+        if not row:
+            return show(uid,"Активный счёт не найден.",[button("Мои покупки","/orders")])
+        if cmd.startswith("cancel:"):
+            return show(uid, f"Отменить счёт {row['provider']} на {row['amount']/100:.2f} USDT?"
+                        "\nЕсли уже отправили платёж, дождитесь подтверждения.",
+                        [button("Да, отменить",f"confirm_cancel:{oid}","danger"),
+                         button("Назад к оплате","crypto:pending")])
+        try:
+            result = web.cancel_pending(db,row)
+        except (OSError,ValueError,KeyError,IndexError,ArithmeticError,TypeError):
+            result = False
+        return show(uid, "Счёт закрыт." if result else "Отмена не подтверждена. Проверьте статус в покупках.",
+                    [button("Мои покупки","/orders"),button("Каталог","/catalog")])
     if cmd == "/login":
         code = secrets.token_urlsafe(16)
         with db:
@@ -503,7 +596,6 @@ def handle(db, update, admin):
         return show(uid, "Одноразовый код FaustShop на 5 минут. Никому его не передавайте.\n" + code)
     if cmd == "/id":
         return show(uid, str(uid))
-    back = button("← Главное меню", "/start")
     if cmd == "/paysupport":
         return show(uid, "Помощь\n\nВыберите тариф и способ оплаты в карточке товара. Ключи появятся в чате и в разделе «Мои покупки». По вопросам оплаты и возврата сообщите поддержке номер заказа.\n\nПоддержка " + os.environ["SUPPORT"], [button("← Профиль", "/profile")], icon=SUPPORT_ICON)
     if cmd == "/profile":
@@ -600,6 +692,9 @@ def handle(db, update, admin):
         stock = available(db,days)
         refresh = [button("Обновить", f"qty:{days}:1"), button("← Назад", "/oxide")]
         if not stock:
+            watching = db.execute("SELECT 1 FROM watchers WHERE buyer=? AND days=?", (uid,days)).fetchone()
+            refresh.insert(0,button("Отключить уведомление",f"unwatch:{days}") if watching else
+                           button("🔔 Сообщить о поступлении",f"watch:{days}"))
             reserved = held(db,days)
             if reserved:
                 if any(os.getenv(k) for k in CRYPTO.values()):
@@ -698,6 +793,8 @@ if __name__ == "__main__":
         if os.getenv("EXTERNAL_PAYMENT_WORKER") != "1":
             threading.Thread(target=web.poll, daemon=True).start()
         print("USDT enabled", flush=True)
+    import threading
+    threading.Thread(target=stock_worker, daemon=True).start()
     offset = (db.execute("SELECT offset FROM cursor_state").fetchone() or [0])[0]
     while True:
         try:

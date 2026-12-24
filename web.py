@@ -20,12 +20,16 @@ PROVIDERS = {"CryptoBot": ("https://pay.crypt.bot/api/", "Crypto-Pay-API-Token",
              "xRocket": ("https://pay.api.xrocket.exchange/api/v1/", "Authorization", "XROCKET_TOKEN")}
 
 
-def call(provider, path, body=None):
+def call(provider, path, body=None, method=None):
     host, header, env = PROVIDERS[provider]
     credential = ("Bearer " if provider == "xRocket" else "") + os.environ[env]
     req = urllib.request.Request(host+path, None if body is None else json.dumps(body).encode(),
                                  {"User-Agent":"FaustShop-Checkout/1.0", "Accept":"application/json", header:credential, "Content-Type":"application/json"})
+    if method:
+        req.method = method
     with urllib.request.urlopen(req, timeout=8) as res:
+        if method == "DELETE":
+            return res.status in (200,204)
         obj = json.load(res)
     if provider == "CryptoBot" and obj.get("ok"):
         return obj["result"]
@@ -94,6 +98,29 @@ def reserve(db, buyer, provider, days, cents, qty=1):
     with db:
         db.execute("INSERT INTO web_orders VALUES(?,?,?,?,'pending')",(oid,provider,ident,url))
     return url
+
+
+def cancel_pending(db, row):
+    # A payment can arrive during cancellation. Never release on an ambiguous response.
+    current = status(row)
+    if current != "active":
+        if current in ("expired","cancelled"):
+            settle(db,row)
+        return False
+    if row["provider"] == "CryptoBot":
+        done = call("CryptoBot","deleteInvoice",{"invoice_id":int(row["external"])})
+    else:
+        path = "invoice?" + urlencode({"invoiceId":row["external"]})
+        done = call("xRocket",path,method="DELETE")
+    if done is not True:
+        return False
+    with db:
+        updated = db.execute("""UPDATE web_orders SET state='cancelled'
+                                WHERE id=? AND state='pending'""",(row["id"],))
+        if not updated.rowcount:
+            return False
+        db.execute("UPDATE stock SET request=NULL WHERE request=?",(-row["id"],))
+    return True
 
 
 def settle(db,row):
