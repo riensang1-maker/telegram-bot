@@ -170,9 +170,7 @@ def held(db, days):
 
 
 def stock_label(db, days):
-    count = available(db,days)
-    reserved = held(db,days)
-    return f"{reserved} в резерве" if not count and reserved else f"{count} шт."
+    return f"{available(db, days)} шт."
 
 
 def price(db, days):
@@ -385,7 +383,7 @@ def crypto_order(db, uid, cmd, show):
         if cmd != "crypto:pending" and cmd.split(":")[1:4] != [
                 pending["provider"], str(pending["days"]), str(pending["qty"])]:
             return show(uid, f"Уже открыт счёт {pending['provider']} на {pending['amount']/100:.2f} USDT. "
-                        "Другой способ можно выбрать после истечения резерва.",
+                        "Другой способ можно выбрать после закрытия счёта.",
                         [button("Открыть текущий счёт", "crypto:pending"), button("← Назад", "/oxide")])
         provider, days, qty, amount, link = (pending[k] for k in ("provider","days","qty","amount","link"))
     else:
@@ -403,7 +401,7 @@ def crypto_order(db, uid, cmd, show):
                         [button("Обновить",f"qty:{days}:1"),button("Помощь","/paysupport")])
         amount = cents * qty
     return show(uid, f"💎 Phantom(Root) · {TERMS[days]} · {qty} шт.\n\n💵 К оплате · {amount/100:.2f} USDT\nСпособ оплаты · {provider}"
-                "\n\nСчёт действует 15 минут с момента создания. До его закрытия действует один резерв."
+                "\n\nСчёт действует 15 минут с момента создания."
                 "\nПосле подтверждения оплаты ключи придут в этот чат.",
                 [[{"text":f"Оплатить через {provider}", "url":link, "style":"success"}],
                  button("Мои покупки", "/orders"),button("← Назад", "/oxide")])
@@ -610,8 +608,8 @@ def handle(db, update, admin):
                     if db.execute("""SELECT 1 FROM web_orders JOIN invoices USING(id)
                                      WHERE state='pending' AND buyer=? AND days=?""",(uid,days)).fetchone():
                         refresh.insert(0,button("Открыть мой счёт","crypto:pending","success"))
-                return card(f"💎 Phantom(Root) · {TERMS[days]}\nВсе ключи в резерве · {reserved} шт."
-                            "\nНеоплаченные ключи вернутся в продажу после закрытия счетов.", refresh)
+                return card(f"💎 Phantom(Root) · {TERMS[days]}\nВ наличии · 0 шт."
+                            "\nПопробуйте обновить чуть позже.", refresh)
             return card(f"💎 Phantom(Root) · {TERMS[days]}\n🔴 Ключи закончились.", refresh)
         unit = stars(cents)
         vip = bool(vip_chat(db))
