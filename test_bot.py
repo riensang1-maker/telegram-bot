@@ -34,7 +34,7 @@ class Shop(unittest.TestCase):
     @patch.dict("os.environ", SUPPORT="@support")
     def test_custom_icons(self, api):
         db = bot.open_store(":memory:")
-        for cmd, icon in [("/start", bot.CATALOG), ("/paysupport", bot.SUPPORT_ICON)]:
+        for cmd, icon in [("/start", ("🛍", bot.NEWS["🛍"])), ("/paysupport", bot.SUPPORT_ICON)]:
             bot.handle(db, {"message": {"chat": {"id": 2, "type": "private"}, "text": cmd}}, 1)
             data = api.call_args.kwargs
             self.assertTrue(data["text"].startswith(icon[0]))
@@ -172,3 +172,16 @@ class Shop(unittest.TestCase):
         db.execute("INSERT INTO products(file,active) VALUES(?,0)", (bot.VIP,))
         self.assertIn("пуст", view("/oxide")["text"])
         db.close()
+
+    @patch("bot.api")
+    def test_news_icons(self, api):
+        text = "💎 Phantom(Root) · 1 день\n🎮 Oxide Survival Island\n\n💵 Цена\n🟢 Остаток\n🔒 Закрыто"
+        bot.send(2, text, [bot.button("Помощь", "/paysupport")])
+        data = api.call_args.kwargs
+        raw = data["text"].encode("utf-16-le")
+        self.assertEqual(len(data["entities"]), 5)
+        for entity in data["entities"]:
+            start = entity["offset"] * 2
+            symbol = raw[start:start+entity["length"]*2].decode("utf-16-le")
+            self.assertEqual(bot.NEWS[symbol], entity["custom_emoji_id"])
+        self.assertEqual(data["reply_markup"]["inline_keyboard"][0][0]["icon_custom_emoji_id"], bot.NEWS["💬"])

@@ -45,6 +45,37 @@ CROSS = ("❌", "5210952531676504517")
 SUPPORT_ICON = ("☺️", "5440739140347907722")
 
 
+# Selected from Telegram's NewsEmoji sticker set.
+NEWS = {
+    "🛍": "5229064374403998351",
+    "🎮": "5361741454685256344",
+    "💵": "5409048419211682843",
+    "🟢": "5416081784641168838",
+    "🔒": "5296369303661067030",
+    "💎": "5427168083074628963",
+    "📣": "5424818078833715060",
+    "⚙️": "5341715473882955310",
+    "💬": "5443038326535759644",
+    "🔄": "5375338737028841420",
+    "📊": "5231200819986047254",
+    "🔴": "5411225014148014586",
+    "🏠": "5416041192905265756"
+}
+FALLBACK = {value: key for key, value in NEWS.items()}
+FALLBACK.update({value: key for key, value in (CHECK, CROSS, CATALOG, SUPPORT_ICON, NAME_ICON)})
+
+
+def line_icons(text):
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        emoji = line.partition(" ")[0]
+        if emoji in NEWS:
+            yield {"type": "custom_emoji", "offset": offset,
+                   "length": len(emoji.encode("utf-16-le")) // 2,
+                   "custom_emoji_id": NEWS[emoji]}
+        offset += len(line.encode("utf-16-le")) // 2
+
+
 def send(chat, text, buttons=None, *, icon=None, edit=None):
     def display(**options):
         if edit:
@@ -59,11 +90,13 @@ def send(chat, text, buttons=None, *, icon=None, edit=None):
                   "length": len(emoji.encode("utf-16-le")) // 2,
                   "custom_emoji_id": custom_id}
         extra["entities"] = [entity]
+    elif text.startswith("💎 Phantom(Root)"):
+        extra["entities"] = list(line_icons(text))
     styled = any("icon_custom_emoji_id" in key for row in buttons or [] for key in row)
     try:
         return display(**extra)
     except urllib.error.HTTPError as error:
-        if error.code != 400 or not (icon or styled):
+        if error.code != 400 or not ("entities" in extra or styled):
             raise
     extra.pop("entities", None)
     if styled:
@@ -72,7 +105,7 @@ def send(chat, text, buttons=None, *, icon=None, edit=None):
             for key in row:
                 custom = key.pop("icon_custom_emoji_id", None)
                 if custom:
-                    emoji = CHECK[0] if custom == CHECK[1] else CROSS[0]
+                    emoji = FALLBACK.get(custom, "•")
                     key["text"] = f"{emoji} {key['text']}"
         extra["reply_markup"] = {"inline_keyboard": plain}
     return display(**extra)
@@ -84,6 +117,13 @@ def button(label, action, style="primary"):
         key["icon_custom_emoji_id"] = CHECK[1]
     elif action.startswith("deny:"):
         key["icon_custom_emoji_id"] = CROSS[1]
+    elif label.startswith(("🖥 ", "☺️ ", "🎮 ", "💬 ", "⚙️ ", "🔑 ", "📣 ")):
+        prefix, _, key["text"] = label.partition(" ")
+        key["icon_custom_emoji_id"] = {"🖥": CATALOG[1], "☺️": NAME_ICON[1],
+                                       "🔑": NEWS["💎"]}.get(prefix) or NEWS[prefix]
+    elif label in ("Помощь", "Обновить", "← Главное меню", "Каталог"):
+        symbol = {"Помощь": "💬", "Обновить": "🔄", "← Главное меню": "🏠", "Каталог": "🛍"}[label]
+        key["icon_custom_emoji_id"] = NEWS[symbol]
     return [key]
 
 
@@ -300,7 +340,7 @@ def handle(db, update, admin):
             path = Path(__file__).with_name(".env.channel")
             channel = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
         if channel.startswith("https://t.me/"):
-            rows.append([{"text": "📢 Наш канал", "url": channel, "style": "primary"}])
+            rows.append([{"text": "Наш канал", "icon_custom_emoji_id": NEWS["📣"], "url": channel, "style": "primary"}])
         if uid == admin:
             rows.append(button(PANEL, "/admin"))
         return screen(uid, f"FaustShop · Профиль\n\nИмя · {name}\nTelegram ID · {uid}\nVIP · {status}",
@@ -372,15 +412,15 @@ def handle(db, update, admin):
         stock = available(db,days)
         refresh = [button("Обновить", f"qty:{days}:1"), button("← Назад", "/oxide")]
         if not stock:
-            return screen(uid, f"Phantom(Root) · {TERMS[days]} · Ключи закончились.", refresh)
+            return screen(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🔴 Ключи закончились.", refresh)
         if not item or not os.getenv("VIP_CHAT_ID"):
-            return screen(uid, f"🔑 Phantom(Root) · {TERMS[days]}\nOxide Survival Island\n\nЗа ключ · {total(cents)}\nВ наличии · {stock} шт.\n\nПриём заявок пока закрыт.",
+            return screen(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {total(cents)}\n🟢 В наличии · {stock} шт.\n\n🔒 Приём заявок пока закрыт.",
                           [button("Помощь", "/paysupport"), button("← Назад", "/oxide")])
         if parts[0] == "qty":
             qty = max(1, min(qty, stock, 10))
             controls = [button(label, f"qty:{days}:{n}")[0] for label,n in
                         (("−",qty-1),(f"{qty} шт.",qty),("+",qty+1))]
-            return screen(uid, f"🔑 Phantom(Root) · {TERMS[days]}\nOxide Survival Island\n\nЗа ключ · {total(cents)}\nВ наличии · {stock} шт.\n\nИтого · {total(cents,qty)}\nКлючи и вход в VIP-группу после одобрения. Оплата в боте отключена.",
+            return screen(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {total(cents)}\n🟢 В наличии · {stock} шт.\n\n📊 Итого · {total(cents,qty)}\nКлючи и вход в VIP-группу после одобрения. Оплата в боте отключена.",
                         [controls, button("Оставить заявку", f"item:{days}:{qty}:{item['id']}:{cents}", "success"),
                          button("← Назад", "/oxide")])
         if parts[3:] != [str(item["id"]), str(cents)] or not 1 <= qty <= 10:
@@ -415,7 +455,7 @@ def handle(db, update, admin):
         buttons = [button(f"№{r['num']} · {r['title']}", f"order:{r['num']}") for r in rows]
         return screen(uid, "Мои покупки" if buttons else "Покупок пока нет.", buttons+[button("← Профиль", "/profile")])
     rows = [button("🖥 Каталог", "/catalog"), button("☺️ Профиль", "/profile", "success")]
-    screen(uid, "Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.", rows, icon=CATALOG)
+    screen(uid, "Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.", rows, icon=("🛍", NEWS["🛍"]))
 
 
 if __name__ == "__main__":
