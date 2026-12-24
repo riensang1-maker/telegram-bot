@@ -230,7 +230,7 @@ def held(db, days):
 def stock_label(db, days):
     reserved = held(db, days)
     total = available(db, days) + reserved
-    return f"{total} шт." + (f" · в резерве {reserved}" if reserved else "")
+    return f"{total} шт."
 
 
 def price(db, days):

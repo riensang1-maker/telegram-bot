@@ -124,7 +124,7 @@ class Checkout(unittest.TestCase):
         for user in (42,43):
             bot.handle(db,{"message":{"chat":{"id":user,"type":"private"},"text":"qty:1:1"}},1)
             self.assertIn("Остаток · 1 шт.",api.call_args.kwargs["text"])
-            self.assertEqual(bot.stock_label(db,1),"1 шт. · в резерве 1")
+            self.assertEqual(bot.stock_label(db,1),"1 шт.")
             self.assertEqual("crypto:pending" in str(api.call_args.kwargs["reply_markup"]),user==42)
         row=db.execute("SELECT * FROM web_orders JOIN invoices USING(id)").fetchone()
         with patch("web.status",return_value="expired"):
