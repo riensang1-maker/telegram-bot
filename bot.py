@@ -1,3 +1,4 @@
+from pathlib import Path
 import json
 import os
 import sqlite3
@@ -132,7 +133,7 @@ def handle(db, update, admin):
         status = "активен" if owns_vip(db, uid) else "нет доступа"
         if db.execute("SELECT 1 FROM requests WHERE buyer=?", (uid,)).fetchone():
             status = "заявка на рассмотрении"
-        return send(uid, f"Профиль\n\nИмя · {name}\nTelegram ID · {uid}\nVIP · {status}",
+        return send(uid, f"FaustShop · Профиль\n\nИмя · {name}\nTelegram ID · {uid}\nVIP · {status}",
                     [button("🎁 Мои покупки", "/orders"), back], icon=SUPPORT_ICON)
     if uid == admin and cmd == "/vip":
         group = os.getenv("VIP_CHAT_ID", "")
@@ -195,18 +196,21 @@ def handle(db, update, admin):
         rows = db.execute("""SELECT DISTINCT id,title FROM products JOIN sales ON product=id
                              WHERE buyer=? AND refunded=0""", (uid,))
         buttons = [button(r["title"], f"get:{r['id']}") for r in rows]
-        return send(uid, "Получить покупку" if buttons else "Покупок пока нет.", buttons+[button("Каталог","/start")])
+        return send(uid, "Получить покупку" if buttons else "Покупок пока нет.", buttons+[button("Каталог","/catalog")])
     if cmd == "/catalog":
         active = db.execute("SELECT 1 FROM products WHERE active=1 AND file=?", (VIP,)).fetchone()
         rows = [button(f"Phantom(root) · {REFERENCE}", "/access", "success")] if active else []
-        return send(uid, "Каталог" if active else "Каталог пока пуст.", rows + [back], icon=CATALOG)
+        return send(uid, "FaustShop · Каталог" if active else "FaustShop · Каталог пока пуст.", rows + [back], icon=CATALOG)
     rows = [button("🔑 Получить VIP-доступ", "/access", "success"),
             button("🖥 Каталог", "/catalog"),
             button("☺️ Профиль", "/profile", "success"), button("💬 Помощь", "/paysupport")]
-    channel = os.getenv("CHANNEL_URL", "")
+    channel = os.getenv("CHANNEL_URL")
+    if channel is None:
+        path = Path(__file__).with_name(".env.channel")
+        channel = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
     if channel.startswith("https://t.me/"):
         rows.append([{"text": "📢 Наш канал", "url": channel, "style": "primary"}])
-    intro = "Добро пожаловать в магазин!\n\nPhantom(root) · Закрытая VIP-группа\n\nЗдесь можно оставить заявку и проверить её статус в профиле."
+    intro = "Добро пожаловать в FaustShop!\n\nPhantom(root) · Закрытая VIP-группа\n\nЗдесь можно оставить заявку и проверить её статус в профиле."
     if uid == admin:
         intro += "\n\nОпубликовать товар /vip"
     send(uid, intro, rows, icon=CATALOG)

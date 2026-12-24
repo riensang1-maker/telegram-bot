@@ -74,3 +74,13 @@ class Shop(unittest.TestCase):
             bot.handle(db, {"chat_join_request":{"chat":{"id":-123},"from":{"id":user}}}, 1)
         api.assert_called_once_with("approveChatJoinRequest", chat_id=-123, user_id=2)
         db.close()
+
+    @patch("bot.api")
+    @patch.dict("os.environ", CHANNEL_URL="https://t.me/+example")
+    def test_shop_menu(self, api):
+        db = bot.open_store(":memory:")
+        bot.handle(db, {"message":{"chat":{"id":2,"type":"private"}, "text":"/start"}}, 1)
+        data = api.call_args.kwargs
+        self.assertIn("FaustShop", data["text"])
+        self.assertEqual(data["reply_markup"]["inline_keyboard"][-1][0]["url"], "https://t.me/+example")
+        db.close()
