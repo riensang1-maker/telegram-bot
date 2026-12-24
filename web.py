@@ -7,7 +7,7 @@ import time
 import urllib.request
 from contextlib import closing
 from decimal import Decimal
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode
 
 from flask import Flask, abort, redirect, render_template_string, request, session
 import bot
@@ -17,19 +17,20 @@ app.config.update(SECRET_KEY=secrets.token_hex(32), SESSION_COOKIE_SECURE=True,
                   SESSION_COOKIE_SAMESITE="Strict", MAX_CONTENT_LENGTH=4096)
 DB = "shop.db"
 PROVIDERS = {"CryptoBot": ("https://pay.crypt.bot/api/", "Crypto-Pay-API-Token", "CRYPTO_PAY_TOKEN"),
-             "xRocket": ("https://pay.xrocket.tg/", "Rocket-Pay-Key", "XROCKET_TOKEN")}
+             "xRocket": ("https://pay.api.xrocket.exchange/api/v1/", "Authorization", "XROCKET_TOKEN")}
 
 
 def call(provider, path, body=None):
     host, header, env = PROVIDERS[provider]
+    credential = ("Bearer " if provider == "xRocket" else "") + os.environ[env]
     req = urllib.request.Request(host+path, None if body is None else json.dumps(body).encode(),
-                                 {"User-Agent":"FaustShop-Checkout/1.0", "Accept":"application/json", header:os.environ[env], "Content-Type":"application/json"})
+                                 {"User-Agent":"FaustShop-Checkout/1.0", "Accept":"application/json", header:credential, "Content-Type":"application/json"})
     with urllib.request.urlopen(req, timeout=8) as res:
         obj = json.load(res)
     if provider == "CryptoBot" and obj.get("ok"):
         return obj["result"]
-    if provider == "xRocket" and obj.get("success"):
-        return obj["data"]
+    if provider == "xRocket":
+        return obj
     raise ValueError("Provider error")
 
 
@@ -39,12 +40,13 @@ def create(provider, token, cents):
         data = call(provider,"createInvoice",dict(common,asset="USDT",amount=f"{cents/100:.2f}",expires_in=900))
         ident, url = data["invoice_id"], data["bot_invoice_url"]
     else:
-        data = call(provider,"tg-invoices",dict(common,currency="USDT",amount=cents/100,
-                                               numPayments=1,expiredIn=900))
-        ident, url = data["id"], data["link"]
+        data = call(provider,"invoices",dict(description=common["description"], clientInvoiceId=token,
+                    priceCurrency="USDT", priceAmount=f"{cents/100:.2f}", payCurrencies=["USDT"],
+                    numPayments=1, expiresIn=900000))
+        ident, url = data["id"], data["links"]["telegramBotLink"]
     if urlsplit(url).scheme != "https" or urlsplit(url).hostname not in ("t.me","pay.xrocket.tg","pay.crypt.bot"):
         raise ValueError("Unexpected payment link")
-    return str(int(ident)),url
+    return str(ident),url
 
 
 def status(row):
@@ -53,8 +55,9 @@ def status(row):
         data = call(provider,"getInvoices",{"invoice_ids":ident})["items"][0]
         ref, currency = data["invoice_id"], data["asset"]
     else:
-        data = call(provider,"tg-invoices/"+ident)
-        ref, currency = data["id"],data["currency"]
+        data = call(provider,"invoice?"+urlencode({"invoiceId":ident}))
+        ref, currency = data["id"],data["priceCurrency"]
+        data = dict(data, payload=data.get("clientInvoiceId"), amount=data["priceAmount"])
     if (str(ref)!=ident or currency!="USDT" or data.get("payload")!=row["payload"]
             or Decimal(str(data["amount"]))*100 != row["amount"]):
         raise ValueError("Invoice mismatch")
@@ -94,12 +97,12 @@ def reserve(db, buyer, provider, days, cents):
 def settle(db,row):
     oid = row["id"]
     state = status(row)
-    if state not in ("paid","expired"):
+    if state not in ("paid","expired","cancelled"):
         return
     with db:
         if not db.execute("UPDATE web_orders SET state=? WHERE id=? AND state='pending'",(state,oid)).rowcount:
             return
-        if state=="expired":
+        if state in ("expired","cancelled"):
             db.execute("UPDATE stock SET request=NULL WHERE request=?",(-oid,))
             return
         charge = "web:"+row["provider"]+":"+row["external"]
