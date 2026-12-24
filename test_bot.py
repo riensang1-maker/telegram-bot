@@ -275,3 +275,23 @@ class Shop(unittest.TestCase):
         self.assertEqual([c.args[0] for c in api.call_args_list], ["createInvoiceLink","sendMessage"])
         self.assertEqual(api.call_args.kwargs["reply_markup"]["inline_keyboard"][1][0]["url"],api.return_value)
         db.close()
+
+    @patch("bot.api")
+    def test_inline_quantity(self, api):
+        db=bot.open_store(":memory:")
+        db.executemany("INSERT INTO stock(code) VALUES(?)", [("a",),("b",),("c",)])
+        api.return_value="https://t.me/$invoice"
+        msg={"chat":{"id":20,"type":"private"},"message_id":123,"text":"qty:1:1"}
+        bot.handle(db,{"message":msg},1)
+        msg["reply_markup"]=api.call_args.kwargs["reply_markup"]
+        controls=msg["reply_markup"]["inline_keyboard"][0]
+        for i,qty in [(2,2),(2,3),(0,2)]:
+            api.reset_mock()
+            bot.handle(db,{"callback_query":{"id":"c","from":{"id":20},"message":msg,
+                          "data":controls[i]["callback_data"]}},1)
+            self.assertEqual([c.args[0] for c in api.call_args_list],
+                             ["answerCallbackQuery","createInvoiceLink","editMessageText"])
+            self.assertEqual(api.call_args.kwargs["message_id"],123)
+            self.assertIn(f"Итого · {qty*55} ⭐",api.call_args.kwargs["text"])
+            self.assertEqual(api.call_args_list[1].kwargs["prices"][0]["amount"],qty*55)
+        db.close()

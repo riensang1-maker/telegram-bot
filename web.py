@@ -23,7 +23,7 @@ PROVIDERS = {"CryptoBot": ("https://pay.crypt.bot/api/", "Crypto-Pay-API-Token",
 def call(provider, path, body=None):
     host, header, env = PROVIDERS[provider]
     req = urllib.request.Request(host+path, None if body is None else json.dumps(body).encode(),
-                                 {header:os.environ[env], "Content-Type":"application/json"})
+                                 {"User-Agent":"FaustShop-Checkout/1.0", "Accept":"application/json", header:os.environ[env], "Content-Type":"application/json"})
     with urllib.request.urlopen(req, timeout=8) as res:
         obj = json.load(res)
     if provider == "CryptoBot" and obj.get("ok"):

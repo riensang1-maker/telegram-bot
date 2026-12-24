@@ -82,8 +82,10 @@ def line_icons(text):
         offset += len(line.encode("utf-16-le")) // 2
 
 
-def send(chat, text, buttons=None, *, icon=None):
+def send(chat, text, buttons=None, *, icon=None, edit_id=None):
     def display(**options):
+        if edit_id:
+            return api("editMessageText", chat_id=chat, message_id=edit_id, text=text, **options)
         return api("sendMessage", chat_id=chat, text=text, **options)
 
     extra = {"reply_markup": {"inline_keyboard": buttons}} if buttons else {}
@@ -346,12 +348,21 @@ def deliver(db, buyer, charge, item):
         db.execute("UPDATE sales SET delivered=1 WHERE charge=?", (charge,))
 
 
+card_counts = {}
+
+
+def quantity_card(cb):
+    rows = cb.get("message", {}).get("reply_markup", {}).get("inline_keyboard", [])
+    return (cb.get("data","").startswith(("qty:", "adjust:")) and rows
+            and len(rows[0]) == 3 and rows[0][0].get("text") == "−")
+
+
 def handle(db, update, admin):
     process_update(db, update, admin)
     cb = update.get("callback_query", {})
     m = cb.get("message", {})
     chat = m.get("chat", {})
-    if (chat.get("type") != "private" or not m.get("message_id")
+    if (quantity_card(cb) or chat.get("type") != "private" or not m.get("message_id")
             or cb.get("from", {}).get("id") != chat["id"]
             or "invoice" in m or "successful_payment" in m
             or "Повторная выдача в /orders" in m.get("text", "")
@@ -516,7 +527,7 @@ def process_update(db, update, admin):
     if cmd == "/catalog":
         return send(uid, "FaustShop · Каталог",
                     [button("🎮 Oxide Survival Island", "/oxide"), back], icon=CATALOG)
-    if cmd in ("/oxide", "/access") or cmd.startswith(("qty:", "item:", "pay:")):
+    if cmd in ("/oxide", "/access") or cmd.startswith(("qty:", "item:", "pay:", "adjust:")):
         expire_holds(db)
         item = db.execute("SELECT * FROM products WHERE file=? AND active=1", (VIP,)).fetchone()
         preview = not item and not db.execute("SELECT 1 FROM products WHERE file=?", (VIP,)).fetchone()
@@ -528,33 +539,46 @@ def process_update(db, update, admin):
                         rows + [button("← Назад", "/catalog")])
         if cmd == "/access":
             cmd = "qty:1:1"
+        edit_id = m.get("message_id") if quantity_card(cb) else None
+
+        def card(text, rows):
+            return send(uid, text, rows, edit_id=edit_id)
+
         parts = cmd.split(":")
+        if edit_id and len(parts) == 4 and parts[0] == "adjust" and re.fullmatch("[0-9]{1,2}", parts[2]) and parts[3] in ("-1","0","1"):
+            current = card_counts.get((uid,edit_id),int(parts[2]))
+            parts = ["qty", parts[1], str(current + int(parts[3]))]
         if not visible or len(parts)<3 or parts[1] not in ("1","7") or not re.fullmatch("[0-9]{1,2}",parts[2]):
-            return send(uid, "Обновите каталог.", [button("Обновить", "/oxide")])
+            return card("Обновите каталог.", [button("Обновить", "/oxide")])
         days, qty = map(int, parts[1:3])
         cents = price(db,days)
         stock = available(db,days)
         refresh = [button("Обновить", f"qty:{days}:1"), button("← Назад", "/oxide")]
         if not stock:
-            return send(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🔴 Ключи закончились.", refresh)
+            return card(f"💎 Phantom(Root) · {TERMS[days]}\n🔴 Ключи закончились.", refresh)
         unit = stars(cents)
         vip = bool(vip_chat(db))
         detail = "Ключи и VIP-группа" if vip else "Только ключи, без VIP-группы"
         if parts[0] not in ("pay","qty"):
-            return send(uid, "Обновите карточку товара.", refresh)
+            return card("Обновите карточку товара.", refresh)
         if preview:
             with db:
                 db.execute("INSERT INTO products(title,price,file) VALUES(?,?,?)", ("Phantom(Root)",0,VIP))
         qty = max(1, min(qty, stock, 10))
-        controls = [button(label, f"qty:{days}:{n}")[0] for label,n in
+        controls = [button(label, f"adjust:{days}:{qty}:{n-qty}")[0] for label,n in
                     (("−",qty-1),(f"{qty} шт.",qty),("+",qty+1))]
         try:
             link = invoice(db,uid,days,qty,unit*qty,vip)
         except OSError:
-            return send(uid, "Не удалось открыть оплату. Обновите карточку.", refresh)
-        return send(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {unit} ⭐\n🟢 В наличии · {stock} шт.\n\n📊 Итого · {unit*qty} ⭐\n{detail}. Выдача после оплаты.",
+            return card("Не удалось открыть оплату. Обновите карточку.", refresh)
+        result = card(f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {unit} ⭐\n🟢 В наличии · {stock} шт.\n\n📊 Итого · {unit*qty} ⭐\n{detail}. Выдача после оплаты.",
                     [controls, [{"text":f"Оплатить · {unit*qty} ⭐", "url":link, "style":"success"}],
                      button("← Назад", "/oxide")])
+        if edit_id:
+            card_counts[(uid,edit_id)] = qty
+            if len(card_counts) > 2048:
+                card_counts.pop(next(iter(card_counts)))
+        return result
     if cmd.startswith("order:"):
         sale = db.execute("SELECT * FROM sales WHERE buyer=? AND rowid=? AND refunded=0",
                           (uid, cmd[6:])).fetchone()
