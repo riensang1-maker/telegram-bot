@@ -397,7 +397,7 @@ class Shop(unittest.TestCase):
         self.assertIn("ABC<🔑>123",spans)
         self.assertIn("VIP-канал",spans)
         self.assertEqual([e["custom_emoji_id"] for e in data["entities"] if e["type"]=="custom_emoji"],
-                         [bot.CHECK[1],bot.NEWS["💎"],bot.NEWS["🔒"]])
+                         [bot.CHECK[1],bot.NEWS["💎"],bot.NEWS["🔒"],bot.NEWS["⭐"]])
         rows=data["reply_markup"]["inline_keyboard"]
         self.assertEqual(rows[0][0]["copy_text"]["text"],"ABC<🔑>123")
         self.assertEqual(rows[-1][0]["icon_custom_emoji_id"],bot.CATALOG[1])

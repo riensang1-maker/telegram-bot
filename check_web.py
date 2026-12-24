@@ -84,7 +84,8 @@ class Checkout(unittest.TestCase):
                 bot.handle(db,{"message":{"chat":{"id":42,"type":"private"},"text":cmd}},1)
                 return api.call_args.kwargs
             rows=msg("qty:1:2")["reply_markup"]["inline_keyboard"]
-            self.assertEqual([r[0]["text"] for r in rows[1:4]],["⭐ Telegram Stars","CryptoBot","xRocket"])
+            self.assertEqual([r[0]["text"] for r in rows[1:4]],["Telegram Stars","CryptoBot","xRocket"])
+            self.assertEqual(rows[1][0]["icon_custom_emoji_id"], bot.NEWS["⭐"])
             self.assertIn("url", rows[1][0])
             self.assertFalse(create.called)
             cmd=next(r[0]["callback_data"] for r in rows if r[0]["text"].startswith(provider))
