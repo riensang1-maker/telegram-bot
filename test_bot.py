@@ -140,3 +140,15 @@ class Shop(unittest.TestCase):
         run(1,"publish:77",True)
         self.assertEqual([c.kwargs["chat_id"] for c in api.call_args_list if c.args[0]=="forwardMessage"],[1,2])
         db.close()
+
+    @patch("bot.api")
+    def test_decision_icons(self, api):
+        rows = [bot.button("Да", "allow:5", "success"), bot.button("Нет", "deny:5", "danger")]
+        api.side_effect = [bot.urllib.error.HTTPError("", 400, "", {}, None), True]
+        bot.send(1, "Заявка", rows)
+        first, second = [c.kwargs["reply_markup"]["inline_keyboard"] for c in api.call_args_list]
+        self.assertEqual([r[0]["icon_custom_emoji_id"] for r in first],
+                         ["5206607081334906820", "5210952531676504517"])
+        self.assertEqual([r[0]["text"] for r in second], ["✔️ Да", "❌ Нет"])
+        self.assertEqual([r[0]["callback_data"] for r in second], ["allow:5", "deny:5"])
+        self.assertEqual(bot.button("Да", "publish:3")[0]["icon_custom_emoji_id"], bot.CHECK[1])

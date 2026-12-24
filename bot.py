@@ -39,6 +39,8 @@ def open_store(path):
 
 
 CATALOG = ("🖥", "5282843764451195532")
+CHECK = ("✔️", "5206607081334906820")
+CROSS = ("❌", "5210952531676504517")
 SUPPORT_ICON = ("☺️", "5440739140347907722")
 
 
@@ -50,16 +52,33 @@ def send(chat, text, buttons=None, *, icon=None):
         entity = {"type": "custom_emoji", "offset": 0,
                   "length": len(emoji.encode("utf-16-le")) // 2,
                   "custom_emoji_id": custom_id}
-        try:
-            return api("sendMessage", chat_id=chat, text=text, entities=[entity], **extra)
-        except urllib.error.HTTPError as error:
-            if error.code != 400:
-                raise
+        extra["entities"] = [entity]
+    styled = any("icon_custom_emoji_id" in key for row in buttons or [] for key in row)
+    try:
+        return api("sendMessage", chat_id=chat, text=text, **extra)
+    except urllib.error.HTTPError as error:
+        if error.code != 400 or not (icon or styled):
+            raise
+    extra.pop("entities", None)
+    if styled:
+        plain = [[key.copy() for key in row] for row in buttons]
+        for row in plain:
+            for key in row:
+                custom = key.pop("icon_custom_emoji_id", None)
+                if custom:
+                    emoji = CHECK[0] if custom == CHECK[1] else CROSS[0]
+                    key["text"] = f"{emoji} {key['text']}"
+        extra["reply_markup"] = {"inline_keyboard": plain}
     return api("sendMessage", chat_id=chat, text=text, **extra)
 
 
 def button(label, action, style="primary"):
-    return [{"text": label, "callback_data": action, "style": style}]
+    key = {"text": label, "callback_data": action, "style": style}
+    if action.startswith(("allow:", "publish:")):
+        key["icon_custom_emoji_id"] = CHECK[1]
+    elif action.startswith("deny:"):
+        key["icon_custom_emoji_id"] = CROSS[1]
+    return [key]
 
 
 def product(db, payload):
@@ -295,8 +314,9 @@ def handle(db, update, admin):
         if action == "allow":
             deliver(db, buyer, charge, product(db, f"item:{row['product']}"))
         else:
-            send(buyer, "Заявка на VIP-доступ отклонена.", [back])
-        return send(uid, "Заявка обработана.")
+            send(buyer, "Заявка на VIP-доступ отклонена.", [back], icon=CROSS)
+        return send(uid, "Заявка одобрена." if action == "allow" else "Заявка отклонена.",
+                    icon=CHECK if action == "allow" else CROSS)
     if uid == admin and cmd.startswith("/keys "):
         keys = cmd[6:].split()
         if not keys or any(len(k) > 128 for k in keys):
@@ -347,7 +367,7 @@ def handle(db, update, admin):
                 return send(uid, "Недостаточно ключей.", refresh)
             send(admin, f"Phantom(Root) · {TERMS[days]} · заявка №{rid}\nTelegram ID · {uid}\n{qty} шт. · {total(cents,qty)}",
                  [button("Выдать ключи и VIP", f"allow:{rid}", "success"), button("Отклонить", f"deny:{rid}", "danger")])
-        return send(uid, f"Заявка №{rid} отправлена · {qty} шт. · {total(cents,qty)}", [back])
+        return send(uid, f"Заявка №{rid} отправлена · {qty} шт. · {total(cents,qty)}", [back], icon=CHECK)
     if cmd.startswith("order:"):
         sale = db.execute("SELECT * FROM sales WHERE buyer=? AND rowid=? AND refunded=0",
                           (uid, cmd[6:])).fetchone()
