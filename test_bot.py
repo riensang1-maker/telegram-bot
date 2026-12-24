@@ -11,11 +11,11 @@ class Shop(unittest.TestCase):
         doc = dict(document={"file_id":"file"}, caption="50 PDF")
         msg(2, **doc)
         self.assertIsNone(bot.product(db,"item:1"))
-        msg(1, **doc)
+        db.execute("INSERT INTO products(title,price,file) VALUES(?,?,?)", ("PDF",50,"file"))
         p = dict(invoice_payload="item:1", currency="XTR", total_amount=50)
         for price in (10,50):
             bot.handle(db, {"pre_checkout_query":dict(p,id="q",total_amount=price)}, 1)
-            self.assertEqual(api.call_args.kwargs["ok"],price==50)
+            self.assertEqual(api.call_args.kwargs["ok"],False)
         api.reset_mock()
         for _ in range(2):
             msg(2, successful_payment=dict(p,telegram_payment_charge_id="abc"))
@@ -57,20 +57,20 @@ class Shop(unittest.TestCase):
         db = bot.open_store(":memory:")
         api.side_effect = [{"id": 5}, {"can_invite_users": True}, None,
                            {"invite_link": "https://t.me/+example"}, None, None]
-        bot.handle(db, {"message": {"chat": {"id": 1, "type": "private"}, "text": "/vip 40"}}, 1)
-        payment = dict(invoice_payload="item:1", currency="XTR", total_amount=40,
-                       telegram_payment_charge_id="vip-test")
-        chat = {"id": 2, "type": "private"}
-        bot.handle(db, {"message": {"chat": chat, "successful_payment": payment}}, 1)
-        self.assertTrue(api.call_args_list[3].kwargs["creates_join_request"])
-        def join(user, group=-123):
-            bot.handle(db, {"chat_join_request": {"chat": {"id": group}, "from": {"id": user}}}, 1)
-        join(3)
-        join(2, -999)
-        self.assertEqual(api.call_count, 5)
-        join(2)
-        api.assert_called_with("approveChatJoinRequest", chat_id=-123, user_id=2)
-        bot.handle(db, {"message": {"chat": chat, "refunded_payment": payment}}, 1)
-        join(2)
-        self.assertEqual(api.call_count, 6)
+        bot.handle(db, {"message": {"chat": {"id": 1, "type": "private"}, "text": "/vip"}}, 1)
+        api.side_effect = None
+        api.return_value = {"invite_link":"https://t.me/+example"}
+        def msg(uid, text):
+            bot.handle(db, {"message":{"chat":{"id":uid,"type":"private"}, "text":text}}, 1)
+        for cmd in ("/start", "/catalog", "/access", "item:1", "item:1", "/profile", "allow:1"):
+            msg(2, cmd)
+        self.assertFalse(bot.owns_vip(db, 2))
+        self.assertEqual(db.execute("SELECT count(*) FROM requests").fetchone()[0],1)
+        self.assertNotIn("sendInvoice", [c.args[0] for c in api.call_args_list])
+        msg(1, "allow:1")
+        self.assertTrue(bot.owns_vip(db, 2))
+        api.reset_mock()
+        for user in (3, 2):
+            bot.handle(db, {"chat_join_request":{"chat":{"id":-123},"from":{"id":user}}}, 1)
+        api.assert_called_once_with("approveChatJoinRequest", chat_id=-123, user_id=2)
         db.close()

@@ -18,6 +18,7 @@ def open_store(path):
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     db.executescript("""
+    CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT, buyer INTEGER UNIQUE, product INTEGER);
     CREATE TABLE IF NOT EXISTS products(
         id INTEGER PRIMARY KEY, title TEXT, price INTEGER, file TEXT, active INTEGER DEFAULT 1);
     CREATE TABLE IF NOT EXISTS sales(
@@ -48,8 +49,8 @@ def send(chat, text, buttons=None, *, icon=None):
     return api("sendMessage", chat_id=chat, text=text, **extra)
 
 
-def button(label, action):
-    return [{"text": label, "callback_data": action}]
+def button(label, action, style="primary"):
+    return [{"text": label, "callback_data": action, "style": style}]
 
 
 def product(db, payload):
@@ -91,12 +92,8 @@ def handle(db, update, admin):
         return
     q = update.get("pre_checkout_query")
     if q:
-        item = product(db, q["invoice_payload"])
-        ok = valid(item, q) and bool(item["active"])
-        if ok and item["file"] == VIP:
-            ok = bool(os.getenv("VIP_CHAT_ID")) and not owns_vip(db, q["from"]["id"])
-        api("answerPreCheckoutQuery", pre_checkout_query_id=q["id"], ok=ok,
-            **({} if ok else {"error_message": "Товар недоступен. Обновите каталог."}))
+        api("answerPreCheckoutQuery", pre_checkout_query_id=q["id"], ok=False,
+            error_message="Приём платежей отключён.")
         return
     cb = update.get("callback_query", {})
     m = update.get("message") or cb.get("message", {})
@@ -127,48 +124,67 @@ def handle(db, update, admin):
         cmd = cb["data"]
     if cmd == "/id":
         return send(uid, str(uid))
+    back = button("← Главное меню", "/start")
     if cmd == "/paysupport":
-        return send(uid, "По вопросам оплаты и возврата пишите " + os.environ["SUPPORT"], icon=SUPPORT_ICON)
-    if uid == admin and cmd.startswith("/vip "):
-        price = cmd[5:].strip()
+        return send(uid, "Помощь\n\nВыберите Phantom(root) в каталоге и оставьте заявку. После одобрения откройте ссылку с этого аккаунта.\n\nПоддержка " + os.environ["SUPPORT"], [back], icon=SUPPORT_ICON)
+    if cmd == "/profile":
+        name = (cb or m).get("from", {}).get("first_name", "Гость")
+        status = "активен" if owns_vip(db, uid) else "нет доступа"
+        if db.execute("SELECT 1 FROM requests WHERE buyer=?", (uid,)).fetchone():
+            status = "заявка на рассмотрении"
+        return send(uid, f"Профиль\n\nИмя · {name}\nTelegram ID · {uid}\nVIP · {status}",
+                    [button("🎁 Мои покупки", "/orders"), back], icon=SUPPORT_ICON)
+    if uid == admin and cmd == "/vip":
         group = os.getenv("VIP_CHAT_ID", "")
-        if not (group.startswith("-") and group[1:].isdigit() and price.isdecimal()
-                and len(price) <= 5 and 1 <= int(price) <= 10000):
-            return send(uid, "Задайте VIP_CHAT_ID и отправьте /vip с ценой в Stars.")
+        if not (group.startswith("-") and group[1:].isdigit()):
+            return send(uid, "Задайте VIP_CHAT_ID.")
         member = api("getChatMember", chat_id=int(group), user_id=api("getMe")["id"])
         if not member.get("can_invite_users"):
-            return send(uid, "Дайте боту право приглашать участников в VIP-группу.")
+            return send(uid, "Дайте боту право приглашать участников.")
         with db:
             db.execute("UPDATE products SET active=0 WHERE file=?", (VIP,))
             pid = db.execute("INSERT INTO products(title,price,file) VALUES(?,?,?)",
-                             ("Phantom(root)", int(price), VIP)).lastrowid
-        return send(uid, f"Phantom(root) опубликован. Снять с продажи /hide {pid}")
-    if uid == admin and "document" in m:
-        price, _, title = m.get("caption", "").partition(" ")
-        if not (price.isascii() and price.isdigit() and len(price)<=5 and
-                1 <= int(price) <= 10000 and 1 <= len(title.strip()) <= 32):
-            return send(uid, "Подпишите документ в формате «50 Название» (до 32 символов).")
-        with db:
-            pid = db.execute("INSERT INTO products(title,price,file) VALUES(?,?,?)",
-                             (title.strip(), int(price), m["document"]["file_id"])).lastrowid
-        return send(uid, f"Опубликовано №{pid}. Снять с продажи /hide {pid}")
+                             ("Phantom(root)", 0, VIP)).lastrowid
+        return send(uid, f"Phantom(root) опубликован. Скрыть /hide {pid}")
     if uid == admin and cmd.startswith("/hide "):
         with db:
             db.execute("UPDATE products SET active=0 WHERE id=?", (cmd[6:],))
-        return send(uid, "Каталог обновлён. /start")
-    if cmd.startswith("item:"):
-        item = product(db, cmd)
-        if not item or not item["active"]:
-            return send(uid, "Товар снят с продажи. /start")
-        description = "После оплаты бот пришлёт файл в этот чат. Поддержка /paysupport"
-        if item["file"] == VIP:
-            if owns_vip(db, uid):
-                return send(uid, "Доступ уже куплен. Получить ссылку /orders")
-            description = f"VIP-группа · Разовый платёж. Ориентир {REFERENCE}. Оплата в Stars. После оплаты подайте заявку по ссылке. /paysupport"
-        return api("sendInvoice", chat_id=uid, title=item["title"],
-                   description=description,
-                   payload=cmd, provider_token="", currency="XTR", start_parameter="shop",
-                   prices=[{"label": item["title"], "amount": item["price"]}])
+        return send(uid, "Каталог обновлён.", [back])
+    if uid == admin and cmd.startswith(("allow:", "deny:")):
+        action, rid = cmd.split(":", 1)
+        row = db.execute("SELECT * FROM requests WHERE id=?", (rid,)).fetchone()
+        if not row:
+            return send(uid, "Заявка уже обработана.")
+        buyer = row["buyer"]
+        charge = f"manual:{row['id']}"
+        with db:
+            db.execute("DELETE FROM requests WHERE id=?", (rid,))
+            if action == "allow":
+                db.execute("INSERT INTO sales(charge,buyer,product) VALUES(?,?,?)",
+                           (charge, buyer, row["product"]))
+        if action == "allow":
+            deliver(db, buyer, charge, product(db, f"item:{row['product']}"))
+        else:
+            send(buyer, "Заявка на VIP-доступ отклонена.", [back])
+        return send(uid, "Заявка обработана.")
+    if cmd.startswith("item:") or cmd == "/access":
+        if owns_vip(db, uid):
+            return send(uid, "VIP-доступ активен.", [button("🔑 Получить ссылку", "/orders", "success"), back])
+        item = db.execute("SELECT * FROM products WHERE file=? AND active=1", (VIP,)).fetchone()
+        if not item:
+            return send(uid, "Приём заявок пока закрыт.", [back])
+        if cmd == "/access":
+            return send(uid, f"Phantom(root) · VIP-группа\n{REFERENCE}\n\nЗаявку проверяет администратор. Бот не принимает оплату.",
+                        [button("Оставить заявку", f"item:{item['id']}", "success"), back])
+        if cmd != f"item:{item['id']}":
+            return send(uid, "Обновите каталог.", [back])
+        if db.execute("SELECT 1 FROM requests WHERE buyer=?", (uid,)).fetchone():
+            return send(uid, "Заявка уже на рассмотрении.", [back])
+        with db:
+            rid = db.execute("INSERT INTO requests(buyer,product) VALUES(?,?)", (uid,item["id"])).lastrowid
+            send(admin, f"Phantom(root) · заявка №{rid}\nTelegram ID · {uid}",
+                 [button("Выдать доступ", f"allow:{rid}", "success"), button("Отклонить", f"deny:{rid}", "danger")])
+        return send(uid, "Заявка отправлена. Решение придёт в этот чат.", [back])
     if cmd.startswith("get:"):
         sale = db.execute("SELECT * FROM sales WHERE buyer=? AND product=? AND refunded=0",
                           (uid, cmd[4:])).fetchone()
@@ -180,14 +196,20 @@ def handle(db, update, admin):
                              WHERE buyer=? AND refunded=0""", (uid,))
         buttons = [button(r["title"], f"get:{r['id']}") for r in rows]
         return send(uid, "Получить покупку" if buttons else "Покупок пока нет.", buttons+[button("Каталог","/start")])
-    buttons = [button(f"{r['title']} · {r['price']} ⭐", f"item:{r['id']}")
-               for r in db.execute("SELECT * FROM products WHERE active=1 ORDER BY id DESC")]
-    intro = "Выберите товар" if buttons else "Витрина пока пуста"
-    if db.execute("SELECT 1 FROM products WHERE active=1 AND file=?", (VIP,)).fetchone():
-        intro += f"\nPhantom(root) · VIP-группа · {REFERENCE}\nОплата в Stars по цене на кнопке."
+    if cmd == "/catalog":
+        active = db.execute("SELECT 1 FROM products WHERE active=1 AND file=?", (VIP,)).fetchone()
+        rows = [button(f"Phantom(root) · {REFERENCE}", "/access", "success")] if active else []
+        return send(uid, "Каталог" if active else "Каталог пока пуст.", rows + [back], icon=CATALOG)
+    rows = [button("🔑 Получить VIP-доступ", "/access", "success"),
+            button("🖥 Каталог", "/catalog"),
+            button("☺️ Профиль", "/profile", "success"), button("💬 Помощь", "/paysupport")]
+    channel = os.getenv("CHANNEL_URL", "")
+    if channel.startswith("https://t.me/"):
+        rows.append([{"text": "📢 Наш канал", "url": channel, "style": "primary"}])
+    intro = "Добро пожаловать в магазин!\n\nPhantom(root) · Закрытая VIP-группа\n\nЗдесь можно оставить заявку и проверить её статус в профиле."
     if uid == admin:
-        intro += "\nДля публикации отправьте файл с подписью «50 Название»."
-    send(uid, intro, buttons+[button("Мои покупки","/orders"),button("Поддержка","/paysupport")], icon=CATALOG)
+        intro += "\n\nОпубликовать товар /vip"
+    send(uid, intro, rows, icon=CATALOG)
 
 
 if __name__ == "__main__":
