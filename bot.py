@@ -87,6 +87,7 @@ SUPPORT_ICON = ("☺️", "5440739140347907722")
 
 # Selected from Telegram's NewsEmoji sticker set.
 NEWS = {
+    "⭐": "5438496463044752972",
     "🛍": "5229064374403998351",
     "🎮": "5361741454685256344",
     "💵": "5409048419211682843",
@@ -139,7 +140,7 @@ def send(chat, text, buttons=None, *, icon=None, edit_id=None, entities=None, ph
 
     extra = {"reply_markup": {"inline_keyboard": buttons}} if buttons else {}
     if entities:
-        extra["entities"] = entities
+        extra["entities"] = list(entities)
     elif icon:
         emoji, custom_id = icon
         text = f"{emoji} {text}"
@@ -149,6 +150,14 @@ def send(chat, text, buttons=None, *, icon=None, edit_id=None, entities=None, ph
         extra["entities"] = [entity]
     elif text.startswith("💎 "):
         extra["entities"] = list(line_icons(text))
+    for match in re.finditer("⭐", text):
+        offset = len(text[:match.start()].encode("utf-16-le")) // 2
+        spans = extra.setdefault("entities", [])
+        if any(e["type"] in ("code", "pre", "custom_emoji") and
+               e["offset"] <= offset < e["offset"] + e["length"] for e in spans):
+            continue
+        spans.append(dict(type="custom_emoji", offset=offset, length=1,
+                          custom_emoji_id=NEWS["⭐"]))
     styled = any("icon_custom_emoji_id" in key for row in buttons or [] for key in row)
     try:
         return display(**extra)
@@ -867,7 +876,7 @@ def handle(db, update, admin):
         methods = []
         try:
             link = invoice(db,uid,days,qty,unit*qty,vip)
-            methods.append([{"text":"⭐ Telegram Stars", "url":link, "style":"primary"}])
+            methods.append([{"text":"Telegram Stars", "icon_custom_emoji_id":NEWS["⭐"], "url":link, "style":"primary"}])
         except OSError:
             pass
         providers = [name for name,key in CRYPTO.items() if os.getenv(key)]
