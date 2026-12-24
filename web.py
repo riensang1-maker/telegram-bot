@@ -1,0 +1,178 @@
+"""Independent HTTPS storefront. Run one worker beside bot.py."""
+import json
+import os
+import secrets
+import threading
+import time
+import urllib.request
+from contextlib import closing
+from decimal import Decimal
+from urllib.parse import urlsplit
+
+from flask import Flask, abort, redirect, render_template_string, request, session
+import bot
+
+app = Flask(__name__)
+app.config.update(SECRET_KEY=secrets.token_hex(32), SESSION_COOKIE_SECURE=True,
+                  SESSION_COOKIE_SAMESITE="Strict", MAX_CONTENT_LENGTH=4096)
+DB = "shop.db"
+PROVIDERS = {"CryptoBot": ("https://pay.crypt.bot/api/", "Crypto-Pay-API-Token", "CRYPTO_PAY_TOKEN"),
+             "xRocket": ("https://pay.xrocket.tg/", "Rocket-Pay-Key", "XROCKET_TOKEN")}
+
+
+def call(provider, path, body=None):
+    host, header, env = PROVIDERS[provider]
+    req = urllib.request.Request(host+path, None if body is None else json.dumps(body).encode(),
+                                 {header:os.environ[env], "Content-Type":"application/json"})
+    with urllib.request.urlopen(req, timeout=8) as res:
+        obj = json.load(res)
+    if provider == "CryptoBot" and obj.get("ok"):
+        return obj["result"]
+    if provider == "xRocket" and obj.get("success"):
+        return obj["data"]
+    raise ValueError("Provider error")
+
+
+def create(provider, token, cents):
+    common = dict(description="FaustShop · Phantom(Root)", payload=token)
+    if provider == "CryptoBot":
+        data = call(provider,"createInvoice",dict(common,asset="USDT",amount=f"{cents/100:.2f}",expires_in=900))
+        ident, url = data["invoice_id"], data["bot_invoice_url"]
+    else:
+        data = call(provider,"tg-invoices",dict(common,currency="USDT",amount=cents/100,
+                                               numPayments=1,expiredIn=900))
+        ident, url = data["id"], data["link"]
+    if urlsplit(url).scheme != "https" or urlsplit(url).hostname not in ("t.me","pay.xrocket.tg","pay.crypt.bot"):
+        raise ValueError("Unexpected payment link")
+    return str(int(ident)),url
+
+
+def status(row):
+    provider, ident = row["provider"], row["external"]
+    if provider == "CryptoBot":
+        data = call(provider,"getInvoices",{"invoice_ids":ident})["items"][0]
+        ref, currency = data["invoice_id"], data["asset"]
+    else:
+        data = call(provider,"tg-invoices/"+ident)
+        ref, currency = data["id"],data["currency"]
+    if (str(ref)!=ident or currency!="USDT" or data.get("payload")!=row["payload"]
+            or Decimal(str(data["amount"]))*100 != row["amount"]):
+        raise ValueError("Invoice mismatch")
+    return data["status"]
+
+
+def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS web_orders(
+        id INTEGER PRIMARY KEY, provider TEXT, external TEXT, link TEXT, state TEXT,
+        UNIQUE(provider, external))""")
+
+
+def reserve(db, buyer, provider, days, cents):
+    token = "web:" + secrets.token_hex(16)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if (bot.price(db,days)!=cents or not bot.available(db,days)
+            or not db.execute("SELECT 1 FROM products WHERE file=? AND active=1",(bot.VIP,)).fetchone()
+            or db.execute("""SELECT 1 FROM web_orders JOIN invoices USING(id)
+                             WHERE buyer=? AND state='pending'""",(buyer,)).fetchone()):
+            raise ValueError("Unavailable")
+        oid = db.execute("""INSERT INTO invoices(payload,buyer,days,qty,amount,vip,expires,checkout)
+            VALUES(?,?,?,1,?,?,?,?)""",(token,buyer,days,cents,bool(bot.vip_chat(db)),32503680000,token)).lastrowid
+        db.execute("UPDATE stock SET request=? WHERE rowid=(SELECT rowid FROM stock WHERE days=? AND request IS NULL LIMIT 1)",(-oid,days))
+    try:
+        ident,url = create(provider,token,cents)
+    except Exception:
+        with db:
+            db.execute("UPDATE stock SET request=NULL WHERE request=?",(-oid,))
+            db.execute("DELETE FROM invoices WHERE id=?",(oid,))
+        raise
+    with db:
+        db.execute("INSERT INTO web_orders VALUES(?,?,?,?,'pending')",(oid,provider,ident,url))
+    return url
+
+
+def settle(db,row):
+    oid = row["id"]
+    state = status(row)
+    if state not in ("paid","expired"):
+        return
+    with db:
+        if not db.execute("UPDATE web_orders SET state=? WHERE id=? AND state='pending'",(state,oid)).rowcount:
+            return
+        if state=="expired":
+            db.execute("UPDATE stock SET request=NULL WHERE request=?",(-oid,))
+            return
+        charge = "web:"+row["provider"]+":"+row["external"]
+        pid = db.execute("SELECT id FROM products WHERE file=? ORDER BY id DESC LIMIT 1",(bot.VIP,)).fetchone()[0]
+        db.execute("UPDATE invoices SET charge=? WHERE id=?",(charge,oid))
+        db.execute("INSERT INTO sales(charge,buyer,product) VALUES(?,?,?)",(charge,row["buyer"],pid))
+    bot.deliver(db,row["buyer"],charge,bot.product(db,f"item:{pid}"))
+
+
+def poll():
+    with closing(bot.open_store(DB)) as db:
+        while True:
+            for row in db.execute("SELECT * FROM web_orders JOIN invoices USING(id) WHERE state='pending'").fetchall():
+                try:
+                    settle(db,row)
+                except Exception as error:
+                    print("Check order",row["id"],type(error).__name__,flush=True)
+            time.sleep(10)
+
+
+PAGE = """<!doctype html><html lang=ru><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>FaustShop · Phantom(Root)</title>
+<style>body{background:#101523;color:#eef3ff;font:17px/1.5 system-ui;margin:8vh auto;max-width:480px;padding:20px}h1{letter-spacing:-2px}article{background:#202940;border-radius:18px;padding:20px;margin:16px 0}button,input,a{font:inherit;border:0;border-radius:10px;padding:10px;margin:5px;color:white;background:#3758bd}input{background:#111827;width:85%}small{color:#acbddb}</style>
+<h1>FaustShop</h1><small>OXIDE SURVIVAL ISLAND</small><h2>Phantom(Root)</h2>
+{% if not buyer %}<article>Введите одноразовый код из команды /login в @FaustShop_agent.
+<form method=post><input name=code required autocomplete=off><button>Войти</button></form></article>
+{% elif pending %}<article>Счёт на {{pending.amount/100}} USDT · {{pending.provider}}<p><a href="{{pending.link}}" target=_blank rel=noreferrer>Оплатить</a> <a href="/">Обновить</a></p>После оплаты проверьте /orders в боте.</article>
+{% else %}<small>Telegram ID {{buyer}} · {{detail}} · Автовыдача в /orders</small>
+{% for days,label,amount,n in rates %}<article><b>{{label}} · {{'%.2f'|format(amount/100)}} USDT</b><p>В наличии · {{n}}</p>
+{% if n %}<form method=post><input type=hidden name=csrf value="{{csrf}}"><input type=hidden name=days value="{{days}}"><input type=hidden name=amount value="{{amount}}">
+{% for name in providers %}<button name=provider value="{{name}}">{{name}}</button>{% endfor %}</form>{% endif %}</article>{% endfor %}{% endif %}
+{% if buyer %}<form method=post><input type=hidden name=csrf value="{{csrf}}"><button name=logout>Выйти</button></form>{% endif %}</html>"""
+
+
+@app.route("/", methods=["GET","POST"])
+def home():
+    with closing(bot.open_store(DB)) as db:
+        buyer = session.get("buyer")
+        if request.method=="POST":
+            if request.headers.get("Origin")!=os.environ["SHOP_ORIGIN"]:
+                abort(403)
+            if not buyer:
+                with db:
+                    row = db.execute("DELETE FROM web_login WHERE code=? AND expires>? RETURNING buyer",
+                                     (request.form.get("code","").strip(),time.time())).fetchone()
+                if not row:
+                    abort(403)
+                session.update(buyer=row[0],csrf=secrets.token_hex(16))
+            elif request.form.get("csrf")!=session["csrf"]:
+                abort(403)
+            elif "logout" in request.form:
+                session.clear()
+            else:
+                provider=request.form.get("provider")
+                if provider not in PROVIDERS or request.form.get("days") not in ("1","7"):
+                    abort(400)
+                try:
+                    reserve(db,buyer,provider,int(request.form["days"]),int(request.form["amount"]))
+                except Exception:
+                    return "Счёт недоступен. Обновите страницу и проверьте остаток.",409
+            return redirect("/",303)
+        pending=db.execute("SELECT * FROM web_orders JOIN invoices USING(id) WHERE buyer=? AND state='pending'",(buyer,)).fetchone()
+        active=db.execute("SELECT 1 FROM products WHERE active=1 AND file=?",(bot.VIP,)).fetchone()
+        rates=[(d,label,bot.price(db,d),bot.available(db,d) if active else 0) for d,label in bot.TERMS.items()]
+        return render_template_string(PAGE,buyer=buyer,pending=pending,rates=rates,providers=PROVIDERS,
+             csrf=session.get("csrf"),detail="Ключ и VIP" if bot.vip_chat(db) else "Только ключ"),200,{"Cache-Control":"no-store","X-Frame-Options":"DENY"}
+
+
+if __name__=="__main__":
+    from waitress import serve
+    if not all(os.getenv(k) for k in ("BOT_TOKEN","SHOP_ORIGIN","CRYPTO_PAY_TOKEN","XROCKET_TOKEN")):
+        raise SystemExit("Configure hosting secrets and SHOP_ORIGIN")
+    with closing(bot.open_store(DB)) as db:
+        init(db)
+    threading.Thread(target=poll,daemon=True).start()
+    serve(app,host="127.0.0.1",port=8181)

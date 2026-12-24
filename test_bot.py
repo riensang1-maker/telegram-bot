@@ -167,7 +167,7 @@ class Shop(unittest.TestCase):
         self.assertIn("1 шт.", view("/oxide")["reply_markup"]["inline_keyboard"][0][0]["text"])
         self.assertIn("В наличии · 1", view("qty:1:1")["text"])
         self.assertIn("Обновите", view("item:1:1:1:70")["text"])
-        db.execute("INSERT INTO products(file,active) VALUES(?,0)", (bot.VIP,))
+        db.execute("UPDATE products SET active=0 WHERE file=?", (bot.VIP,))
         self.assertIn("пуст", view("/oxide")["text"])
         db.close()
 
@@ -185,7 +185,7 @@ class Shop(unittest.TestCase):
         self.assertEqual(data["reply_markup"]["inline_keyboard"][0][0]["icon_custom_emoji_id"], bot.NEWS["💬"])
 
     def pay(self, db, api, amount):
-        data = next(c.kwargs for c in reversed(api.call_args_list) if c.args[0]=="sendInvoice")
+        data = next(c.kwargs for c in reversed(api.call_args_list) if c.args[0]=="createInvoiceLink")
         self.assertEqual(data["currency"], "XTR")
         self.assertEqual(data["prices"][0]["amount"], amount)
         p = dict(invoice_payload=data["payload"], total_amount=amount, currency="XTR")
@@ -200,7 +200,7 @@ class Shop(unittest.TestCase):
         db.execute("INSERT INTO stock(code) VALUES('KEY1')")
         def bill(uid):
             bot.handle(db,{"message":{"chat":{"id":uid,"type":"private"},"text":"pay:1:1:55:0"}},1)
-            return api.call_args.kwargs["payload"]
+            return api.call_args_list[-2].kwargs["payload"]
         first, second = bill(2), bill(3)
         def checkout(uid, token, amount=55):
             bot.handle(db, {"pre_checkout_query":{"id":str(uid),"from":{"id":uid},
@@ -235,7 +235,7 @@ class Shop(unittest.TestCase):
         db = bot.open_store(":memory:")
         db.execute("INSERT INTO stock(code) VALUES('EXAMPLE')")
         bot.handle(db,{"message":{"chat":{"id":2,"type":"private"},"text":"pay:1:1:55:0"}},1)
-        data = dict(invoice_payload=api.call_args.kwargs["payload"],currency="XTR",total_amount=55)
+        data = dict(invoice_payload=api.call_args_list[-2].kwargs["payload"],currency="XTR",total_amount=55)
         bot.handle(db,{"pre_checkout_query":{**data,"from":{"id":2},"id":"q"}},1)
         self.assertEqual(bot.available(db),0)
         db.execute("UPDATE invoices SET expires=0")
@@ -264,4 +264,14 @@ class Shop(unittest.TestCase):
         self.assertEqual(bot.vip_chat(db), "-42")
         bind(1,-55)
         self.assertEqual(bot.vip_chat(db), "-42")
+        db.close()
+
+    @patch("bot.api")
+    def test_payment_popup(self, api):
+        db = bot.open_store(":memory:")
+        db.execute("INSERT INTO stock(code) VALUES('EXAMPLE')")
+        api.return_value = "https://t.me/$invoice"
+        bot.handle(db,{"message":{"chat":{"id":2,"type":"private"},"text":"qty:1:1"}},1)
+        self.assertEqual([c.args[0] for c in api.call_args_list], ["createInvoiceLink","sendMessage"])
+        self.assertEqual(api.call_args.kwargs["reply_markup"]["inline_keyboard"][1][0]["url"],api.return_value)
         db.close()

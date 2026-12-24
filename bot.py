@@ -26,6 +26,7 @@ def open_store(path):
         payload TEXT UNIQUE, buyer INTEGER, days INTEGER, qty INTEGER, amount INTEGER,
         vip INTEGER, expires REAL, checkout TEXT, charge TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS vip_group(id INTEGER PRIMARY KEY CHECK(id=1), chat INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS web_login(code TEXT PRIMARY KEY, buyer INTEGER UNIQUE, expires REAL);
     CREATE TABLE IF NOT EXISTS flow(owner INTEGER PRIMARY KEY, step TEXT);
     CREATE TABLE IF NOT EXISTS rates(days INTEGER PRIMARY KEY, cents INTEGER);
     INSERT OR IGNORE INTO rates VALUES(1,70),(7,350);
@@ -261,9 +262,9 @@ def invoice(db, uid, days, qty, amount, vip):
         db.execute("""INSERT INTO invoices(payload,buyer,days,qty,amount,vip,expires)
                       VALUES(?,?,?,?,?,?,?)""", (payload, uid, days, qty, amount, vip, time.time()+900))
     detail = "Ключи и приглашение в VIP-группу" if vip else "Только ключи, без VIP-группы"
-    api("sendInvoice", chat_id=uid, title=f"Phantom(Root) · {TERMS[days]}",
+    return api("createInvoiceLink", title=f"Phantom(Root) · {TERMS[days]}",
         description=f"Oxide Survival Island · {qty} шт. {detail}. Выдача после оплаты. Поддержка /paysupport",
-        payload=payload, provider_token="", currency="XTR", start_parameter="shop",
+        payload=payload, provider_token="", currency="XTR",
         prices=[{"label": f"Phantom(Root) × {qty}", "amount": amount}])
 
 
@@ -274,6 +275,8 @@ def matches(row, uid, data):
 
 def checkout(db, q):
     with db:
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM invoices WHERE payload=?", (q["invoice_payload"],)).fetchone()
         ok = False
         if (row and matches(row, q["from"]["id"], q) and not row["charge"]
@@ -399,6 +402,8 @@ def process_update(db, update, admin):
         return
     q = update.get("pre_checkout_query")
     if q:
+        if not q["invoice_payload"].startswith("fs:"):
+            return api("answerPreCheckoutQuery", pre_checkout_query_id=q["id"], ok=False, error_message="Обновите счёт.")
         return checkout(db, q)
     cb = update.get("callback_query", {})
     m = update.get("message") or cb.get("message", {})
@@ -437,6 +442,11 @@ def process_update(db, update, admin):
         return
     if cmd == DIRECTION:
         cmd = "/catalog"
+    if cmd == "/login":
+        code = secrets.token_urlsafe(16)
+        with db:
+            db.execute("REPLACE INTO web_login VALUES(?,?,?)", (code, uid, time.time()+300))
+        return send(uid, "Одноразовый код FaustShop на 5 минут. Никому его не передавайте.\n" + code)
     if cmd == "/id":
         return send(uid, str(uid))
     back = button("← Главное меню", "/start")
@@ -530,19 +540,21 @@ def process_update(db, update, admin):
         unit = stars(cents)
         vip = bool(vip_chat(db))
         detail = "Ключи и VIP-группа" if vip else "Только ключи, без VIP-группы"
-        if parts[0] == "qty":
-            qty = max(1, min(qty, stock, 10))
-            controls = [button(label, f"qty:{days}:{n}")[0] for label,n in
-                        (("−",qty-1),(f"{qty} шт.",qty),("+",qty+1))]
-            return send(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {unit} ⭐\n🟢 В наличии · {stock} шт.\n\n📊 Итого · {unit*qty} ⭐\n{detail}. Выдача после оплаты.",
-                        [controls, button(f"Оплатить · {unit*qty} ⭐", f"pay:{days}:{qty}:{unit}:{int(vip)}", "success"),
-                         button("← Назад", "/oxide")])
-        if parts[0] != "pay" or parts[3:] != [str(unit),str(int(vip))] or not 1 <= qty <= min(stock,10):
+        if parts[0] not in ("pay","qty"):
             return send(uid, "Обновите карточку товара.", refresh)
         if preview:
             with db:
                 db.execute("INSERT INTO products(title,price,file) VALUES(?,?,?)", ("Phantom(Root)",0,VIP))
-        return invoice(db,uid,days,qty,unit*qty,vip)
+        qty = max(1, min(qty, stock, 10))
+        controls = [button(label, f"qty:{days}:{n}")[0] for label,n in
+                    (("−",qty-1),(f"{qty} шт.",qty),("+",qty+1))]
+        try:
+            link = invoice(db,uid,days,qty,unit*qty,vip)
+        except OSError:
+            return send(uid, "Не удалось открыть оплату. Обновите карточку.", refresh)
+        return send(uid, f"💎 Phantom(Root) · {TERMS[days]}\n🎮 Oxide Survival Island\n\n💵 За ключ · {unit} ⭐\n🟢 В наличии · {stock} шт.\n\n📊 Итого · {unit*qty} ⭐\n{detail}. Выдача после оплаты.",
+                    [controls, [{"text":f"Оплатить · {unit*qty} ⭐", "url":link, "style":"success"}],
+                     button("← Назад", "/oxide")])
     if cmd.startswith("order:"):
         sale = db.execute("SELECT * FROM sales WHERE buyer=? AND rowid=? AND refunded=0",
                           (uid, cmd[6:])).fetchone()
