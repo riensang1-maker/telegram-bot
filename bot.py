@@ -28,9 +28,24 @@ def open_store(path):
     return db
 
 
-def send(chat, text, buttons=None):
+CATALOG = ("🖥", "5282843764451195532")
+SUPPORT_ICON = ("☺️", "5440739140347907722")
+
+
+def send(chat, text, buttons=None, *, icon=None):
     extra = {"reply_markup": {"inline_keyboard": buttons}} if buttons else {}
-    api("sendMessage", chat_id=chat, text=text, **extra)
+    if icon:
+        emoji, custom_id = icon
+        text = f"{emoji} {text}"
+        entity = {"type": "custom_emoji", "offset": 0,
+                  "length": len(emoji.encode("utf-16-le")) // 2,
+                  "custom_emoji_id": custom_id}
+        try:
+            return api("sendMessage", chat_id=chat, text=text, entities=[entity], **extra)
+        except urllib.error.HTTPError as error:
+            if error.code != 400:
+                raise
+    return api("sendMessage", chat_id=chat, text=text, **extra)
 
 
 def button(label, action):
@@ -89,7 +104,7 @@ def handle(db, update, admin):
     if cmd == "/id":
         return send(uid, str(uid))
     if cmd == "/paysupport":
-        return send(uid, "По вопросам оплаты и возврата пишите " + os.environ["SUPPORT"])
+        return send(uid, "По вопросам оплаты и возврата пишите " + os.environ["SUPPORT"], icon=SUPPORT_ICON)
     if uid == admin and "document" in m:
         price, _, title = m.get("caption", "").partition(" ")
         if not (price.isascii() and price.isdigit() and len(price)<=5 and
@@ -127,7 +142,7 @@ def handle(db, update, admin):
     intro = "Выберите товар" if buttons else "Витрина пока пуста"
     if uid == admin:
         intro += "\nДля публикации отправьте файл с подписью «50 Название»."
-    send(uid, intro, buttons+[button("Мои покупки","/orders"),button("Поддержка","/paysupport")])
+    send(uid, intro, buttons+[button("Мои покупки","/orders"),button("Поддержка","/paysupport")], icon=CATALOG)
 
 
 if __name__ == "__main__":

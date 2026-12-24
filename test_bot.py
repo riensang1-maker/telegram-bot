@@ -29,3 +29,24 @@ class Shop(unittest.TestCase):
         msg(2,text="get:1")
         self.assertEqual(api.call_args.args[0],"sendMessage")
         db.close()
+
+    @patch("bot.api")
+    @patch.dict("os.environ", SUPPORT="@support")
+    def test_custom_icons(self, api):
+        db = bot.open_store(":memory:")
+        for cmd, icon in [("/start", bot.CATALOG), ("/paysupport", bot.SUPPORT_ICON)]:
+            bot.handle(db, {"message": {"chat": {"id": 2, "type": "private"}, "text": cmd}}, 1)
+            data = api.call_args.kwargs
+            self.assertTrue(data["text"].startswith(icon[0]))
+            self.assertEqual(data["entities"], [{"type": "custom_emoji", "offset": 0,
+                             "length": 2, "custom_emoji_id": icon[1]}])
+        db.close()
+
+    @patch("bot.api")
+    def test_icon_fallback(self, api):
+        api.side_effect = [bot.urllib.error.HTTPError("", 400, "", {}, None), True]
+        bot.send(2, "Каталог", bot.button("Покупки", "/orders"), icon=bot.CATALOG)
+        data = api.call_args.kwargs
+        self.assertNotIn("entities", data)
+        self.assertEqual(data["text"], "🖥 Каталог")
+        self.assertIn("reply_markup", data)
