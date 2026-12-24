@@ -92,8 +92,9 @@ class Shop(unittest.TestCase):
         self.assertIn("FaustShop", data["text"])
         self.assertEqual([r[0]["callback_data"] for r in data["reply_markup"]["inline_keyboard"]], ["/catalog","/profile"])
         bot.handle(db, {"callback_query":{"id":"a","message":{"message_id":7,"chat":{"id":2,"type":"private"}},"from":{"id":2,"first_name":"Test"},"data":"/profile"}}, 1)
-        api.assert_called_with("deleteMessage", chat_id=2, message_id=7)
-        data = api.call_args_list[-2].kwargs
+        self.assertEqual(api.call_args.args[0],"editMessageText")
+        data = api.call_args.kwargs
+        self.assertEqual(data["message_id"],7)
         self.assertTrue(data["text"].startswith("🥺 FaustShop · Профиль\n\nИмя · Test"))
         self.assertEqual(data["entities"][0]["custom_emoji_id"], "5197545864276495943")
         purchases = data["reply_markup"]["inline_keyboard"][0][0]
@@ -136,7 +137,7 @@ class Shop(unittest.TestCase):
         run(1,"remove:7",True)
         run(1,"WEEK1")
         run(2,"order:1",True)
-        self.assertIn("7 дней\nWEEK1",api.call_args_list[-2].kwargs["text"])
+        self.assertIn("7 дней\nWEEK1",api.call_args.kwargs["text"])
         api.reset_mock()
         run(1,"broadcast",True)
         run(1,"Обновление")
@@ -299,4 +300,16 @@ class Shop(unittest.TestCase):
             self.assertEqual(api.call_args.kwargs["message_id"],123)
             self.assertIn(f"Итого · {qty*55} ⭐",api.call_args.kwargs["text"])
             self.assertEqual(api.call_args_list[1].kwargs["prices"][0]["amount"],qty*55)
+        db.close()
+
+    @patch.dict("os.environ", SUPPORT="@test")
+    @patch("bot.api")
+    def test_menu_edits(self,api):
+        db=bot.open_store(":memory:")
+        for route in ["/catalog","/oxide","/start","/profile","/paysupport","/orders","/admin","manage:7"]:
+            api.reset_mock()
+            bot.handle(db,{"callback_query":{"id":"cb","from":{"id":1},"data":route,
+                "message":{"chat":{"type":"private","id":1},"message_id":77,"text":"Меню"}}},1)
+            self.assertEqual([c.args[0] for c in api.call_args_list],["answerCallbackQuery","editMessageText"])
+            self.assertEqual(api.call_args.kwargs["message_id"],77)
         db.close()

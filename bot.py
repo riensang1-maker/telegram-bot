@@ -1,3 +1,4 @@
+from functools import partial
 import secrets
 import re
 from decimal import Decimal
@@ -85,7 +86,16 @@ def line_icons(text):
 def send(chat, text, buttons=None, *, icon=None, edit_id=None):
     def display(**options):
         if edit_id:
-            return api("editMessageText", chat_id=chat, message_id=edit_id, text=text, **options)
+            try:
+                return api("editMessageText", chat_id=chat, message_id=edit_id, text=text, **options)
+            except urllib.error.HTTPError as error:
+                if error.code != 400:
+                    raise
+                detail = error.read().lower()
+                if b"message is not modified" in detail:
+                    return
+                if b"message to edit not found" not in detail and b"message can't be edited" not in detail:
+                    raise
         return api("sendMessage", chat_id=chat, text=text, **options)
 
     extra = {"reply_markup": {"inline_keyboard": buttons}} if buttons else {}
@@ -151,6 +161,18 @@ TERMS = {1: "1 день", 7: "7 дней"}
 
 def available(db, days=1):
     return db.execute("SELECT count(*) FROM stock WHERE request IS NULL AND days=?", (days,)).fetchone()[0]
+
+
+def held(db, days):
+    return db.execute("""SELECT count(*) FROM stock s
+        WHERE s.days=? AND (EXISTS (SELECT 1 FROM invoices i WHERE i.id=-s.request AND i.charge IS NULL)
+        OR EXISTS (SELECT 1 FROM requests r WHERE r.id=s.request))""", (days,)).fetchone()[0]
+
+
+def stock_label(db, days):
+    count = available(db,days)
+    reserved = held(db,days)
+    return f"{reserved} в резерве" if not count and reserved else f"{count} шт."
 
 
 def price(db, days):
@@ -354,7 +376,7 @@ card_counts = {}
 CRYPTO = {"CryptoBot": "CRYPTO_PAY_TOKEN", "xRocket": "XROCKET_TOKEN"}
 
 
-def crypto_order(db, uid, cmd):
+def crypto_order(db, uid, cmd, show):
     import web
     web.init(db)
     pending = db.execute("""SELECT * FROM web_orders JOIN invoices USING(id)
@@ -362,52 +384,38 @@ def crypto_order(db, uid, cmd):
     if pending:
         if cmd != "crypto:pending" and cmd.split(":")[1:4] != [
                 pending["provider"], str(pending["days"]), str(pending["qty"])]:
-            return send(uid, f"Уже открыт счёт {pending['provider']} на {pending['amount']/100:.2f} USDT. "
+            return show(uid, f"Уже открыт счёт {pending['provider']} на {pending['amount']/100:.2f} USDT. "
                         "Другой способ можно выбрать после истечения резерва.",
                         [button("Открыть текущий счёт", "crypto:pending"), button("← Назад", "/oxide")])
         provider, days, qty, amount, link = (pending[k] for k in ("provider","days","qty","amount","link"))
     else:
         parts = cmd.split(":")
         if len(parts) != 6 or parts[1] not in CRYPTO or not all(v.isascii() and v.isdigit() for v in parts[2:]):
-            return send(uid, "Активного счёта нет. Проверьте /orders.", [button("Каталог","/catalog")])
+            return show(uid, "Активного счёта нет. Проверьте /orders.", [button("Каталог","/catalog")])
         provider = parts[1]
         days, qty, cents, vip = map(int, parts[2:])
         if (not os.getenv(CRYPTO[provider]) or days not in TERMS or vip != int(bool(vip_chat(db)))):
-            return send(uid, "Обновите карточку товара.", [button("Каталог","/catalog")])
+            return show(uid, "Обновите карточку товара.", [button("Каталог","/catalog")])
         try:
             link = web.reserve(db, uid, provider, days, cents, qty)
         except (ValueError, KeyError, OSError, sqlite3.Error, TypeError):
-            return send(uid, "Счёт не создан. Обновите остаток и цену или выберите другой способ оплаты.",
+            return show(uid, "Счёт не создан. Обновите остаток и цену или выберите другой способ оплаты.",
                         [button("Обновить",f"qty:{days}:1"),button("Помощь","/paysupport")])
         amount = cents * qty
-    return send(uid, f"💎 Phantom(Root) · {TERMS[days]} · {qty} шт.\n\n💵 К оплате · {amount/100:.2f} USDT\nСпособ оплаты · {provider}"
+    return show(uid, f"💎 Phantom(Root) · {TERMS[days]} · {qty} шт.\n\n💵 К оплате · {amount/100:.2f} USDT\nСпособ оплаты · {provider}"
                 "\n\nСчёт действует 15 минут с момента создания. До его закрытия действует один резерв."
                 "\nПосле подтверждения оплаты ключи придут в этот чат.",
                 [[{"text":f"Оплатить через {provider}", "url":link, "style":"success"}],
                  button("Мои покупки", "/orders"),button("← Назад", "/oxide")])
 
 
-def quantity_card(cb):
-    rows = cb.get("message", {}).get("reply_markup", {}).get("inline_keyboard", [])
-    return (cb.get("data","").startswith(("qty:", "adjust:")) and rows
-            and len(rows[0]) == 3 and rows[0][0].get("text") == "−")
-
-
-def handle(db, update, admin):
-    process_update(db, update, admin)
-    cb = update.get("callback_query", {})
-    m = cb.get("message", {})
-    chat = m.get("chat", {})
-    if (quantity_card(cb) or chat.get("type") != "private" or not m.get("message_id")
-            or cb.get("from", {}).get("id") != chat["id"]
-            or "invoice" in m or "successful_payment" in m
-            or "Повторная выдача в /orders" in m.get("text", "")
-            or m.get("text", "").startswith("🔑 Phantom")):
-        return
-    try:
-        api("deleteMessage", chat_id=chat["id"], message_id=m["message_id"])
-    except urllib.error.HTTPError:
-        pass
+def menu_sender(cb):
+    message = cb.get("message", {})
+    text = message.get("text", "")
+    if ("invoice" in message or "successful_payment" in message
+            or "Повторная выдача в /orders" in text or text.startswith("🔑 Phantom")):
+        return send
+    return partial(send, edit_id=message.get("message_id"))
 
 
 def vip_chat(db):
@@ -434,7 +442,7 @@ def bind_vip(db, message, admin):
     return send(admin, "VIP-группа подключена. В новых заказах вместе с ключами будет кнопка вступления.", icon=CHECK)
 
 
-def process_update(db, update, admin):
+def handle(db, update, admin):
     message = update.get("message", {})
     if message.get("chat", {}).get("type") in ("group", "supergroup"):
         if message.get("text", "").strip().lower() in ("/bindvip", "/bindvip@faustshop_agent"):
@@ -485,7 +493,8 @@ def process_update(db, update, admin):
         return
     if cmd.startswith("/start "):
         cmd = "/start"
-    if uid == admin and panel(db, admin, cmd, m, bool(cb), send) is not False:
+    show = menu_sender(cb)
+    if uid == admin and panel(db, admin, cmd, m, bool(cb), show) is not False:
         return
     if cmd == DIRECTION:
         cmd = "/catalog"
@@ -493,12 +502,12 @@ def process_update(db, update, admin):
         code = secrets.token_urlsafe(16)
         with db:
             db.execute("REPLACE INTO web_login VALUES(?,?,?)", (code, uid, time.time()+300))
-        return send(uid, "Одноразовый код FaustShop на 5 минут. Никому его не передавайте.\n" + code)
+        return show(uid, "Одноразовый код FaustShop на 5 минут. Никому его не передавайте.\n" + code)
     if cmd == "/id":
-        return send(uid, str(uid))
+        return show(uid, str(uid))
     back = button("← Главное меню", "/start")
     if cmd == "/paysupport":
-        return send(uid, "Помощь\n\nВыберите тариф и способ оплаты в карточке товара. Ключи появятся в чате и в разделе «Мои покупки». По вопросам оплаты и возврата сообщите поддержке номер заказа.\n\nПоддержка " + os.environ["SUPPORT"], [button("← Профиль", "/profile")], icon=SUPPORT_ICON)
+        return show(uid, "Помощь\n\nВыберите тариф и способ оплаты в карточке товара. Ключи появятся в чате и в разделе «Мои покупки». По вопросам оплаты и возврата сообщите поддержке номер заказа.\n\nПоддержка " + os.environ["SUPPORT"], [button("← Профиль", "/profile")], icon=SUPPORT_ICON)
     if cmd == "/profile":
         name = (cb or m).get("from", {}).get("first_name", "Гость")
         status = "активен" if owns_vip(db, uid) else "нет доступа"
@@ -513,29 +522,29 @@ def process_update(db, update, admin):
             rows.append([{"text": "Наш канал", "icon_custom_emoji_id": NEWS["📣"], "url": channel, "style": "primary"}])
         if uid == admin:
             rows.append(button(PANEL, "/admin"))
-        return send(uid, f"FaustShop · Профиль\n\nИмя · {name}\nTelegram ID · {uid}\nVIP · {status}",
+        return show(uid, f"FaustShop · Профиль\n\nИмя · {name}\nTelegram ID · {uid}\nVIP · {status}",
                       rows + [back], icon=NAME_ICON)
     if uid == admin and cmd == "/vip":
         group = vip_chat(db)
         if not (group.startswith("-") and group[1:].isdigit()):
-            return send(uid, "Отправьте /bindvip@FaustShop_agent в VIP-группу.")
+            return show(uid, "Отправьте /bindvip@FaustShop_agent в VIP-группу.")
         member = api("getChatMember", chat_id=int(group), user_id=api("getMe")["id"])
         if not member.get("can_invite_users"):
-            return send(uid, "Дайте боту право приглашать участников.")
+            return show(uid, "Дайте боту право приглашать участников.")
         with db:
             db.execute("UPDATE products SET active=0 WHERE file=?", (VIP,))
             pid = db.execute("INSERT INTO products(title,price,file) VALUES(?,?,?)",
                              ("Phantom(root)", 0, VIP)).lastrowid
-        return send(uid, f"Phantom(root) опубликован. Скрыть /hide {pid}")
+        return show(uid, f"Phantom(root) опубликован. Скрыть /hide {pid}")
     if uid == admin and cmd.startswith("/hide "):
         with db:
             db.execute("UPDATE products SET active=0 WHERE id=?", (cmd[6:],))
-        return send(uid, "Каталог обновлён.", [back])
+        return show(uid, "Каталог обновлён.", [back])
     if uid == admin and cmd.startswith(("allow:", "deny:")):
         action, rid = cmd.split(":", 1)
         row = db.execute("SELECT * FROM requests WHERE id=?", (rid,)).fetchone()
         if not row:
-            return send(uid, "Заявка уже обработана.")
+            return show(uid, "Заявка уже обработана.")
         buyer = row["buyer"]
         charge = f"manual:{row['id']}"
         with db:
@@ -549,21 +558,21 @@ def process_update(db, update, admin):
             deliver(db, buyer, charge, product(db, f"item:{row['product']}"))
         else:
             send(buyer, "Заявка на VIP-доступ отклонена.", [back], icon=CROSS)
-        return send(uid, "Заявка одобрена." if action == "allow" else "Заявка отклонена.",
+        return show(uid, "Заявка одобрена." if action == "allow" else "Заявка отклонена.",
                     icon=CHECK if action == "allow" else CROSS)
     if uid == admin and cmd.startswith("/keys "):
         keys = cmd[6:].split()
         if not keys or any(len(k) > 128 for k in keys):
-            return send(uid, "Укажите ключи через пробел, до 128 символов каждый.")
+            return show(uid, "Укажите ключи через пробел, до 128 символов каждый.")
         with db:
             added = db.executemany("INSERT OR IGNORE INTO stock(code) VALUES(?)",
                                    [(k,) for k in keys]).rowcount
-        return send(uid, f"Добавлено ключей · {added}\nДоступно · {available(db)}",
+        return show(uid, f"Добавлено ключей · {added}\nДоступно · {available(db)}",
                     [button("Открыть каталог", "/catalog")])
     if cmd.startswith("crypto:") and any(os.getenv(k) for k in CRYPTO.values()):
-        return crypto_order(db, uid, cmd)
+        return crypto_order(db, uid, cmd, show)
     if cmd == "/catalog":
-        return send(uid, "FaustShop · Каталог",
+        return show(uid, "FaustShop · Каталог",
                     [button("🎮 Oxide Survival Island", "/oxide"), back], icon=CATALOG)
     if cmd in ("/oxide", "/access") or cmd.startswith(("qty:", "item:", "pay:", "adjust:")):
         expire_holds(db)
@@ -571,16 +580,16 @@ def process_update(db, update, admin):
         preview = not item and not db.execute("SELECT 1 FROM products WHERE file=?", (VIP,)).fetchone()
         visible = item or (preview and any(available(db,d) for d in TERMS))
         if cmd == "/oxide":
-            rows = [button(f"🔑 Phantom(Root) · {label} · {available(db,d)} шт.",
+            rows = [button(f"🔑 Phantom(Root) · {label} · {stock_label(db,d)}",
                            f"qty:{d}:1") for d,label in TERMS.items()] if visible else []
-            return send(uid, "Oxide Survival Island · Выберите товар" if rows else "Каталог пока пуст.",
+            return show(uid, "Oxide Survival Island · Выберите товар" if rows else "Каталог пока пуст.",
                         rows + [button("← Назад", "/catalog")], icon=("🎮", NEWS["🎮"]) if rows else None)
         if cmd == "/access":
             cmd = "qty:1:1"
-        edit_id = m.get("message_id") if quantity_card(cb) else None
+        edit_id = m.get("message_id") if cb else None
 
         def card(text, rows):
-            return send(uid, text, rows, edit_id=edit_id)
+            return show(uid, text, rows)
 
         parts = cmd.split(":")
         if edit_id and len(parts) == 4 and parts[0] == "adjust" and re.fullmatch("[0-9]{1,2}", parts[2]) and parts[3] in ("-1","0","1"):
@@ -593,6 +602,16 @@ def process_update(db, update, admin):
         stock = available(db,days)
         refresh = [button("Обновить", f"qty:{days}:1"), button("← Назад", "/oxide")]
         if not stock:
+            reserved = held(db,days)
+            if reserved:
+                if any(os.getenv(k) for k in CRYPTO.values()):
+                    import web
+                    web.init(db)
+                    if db.execute("""SELECT 1 FROM web_orders JOIN invoices USING(id)
+                                     WHERE state='pending' AND buyer=? AND days=?""",(uid,days)).fetchone():
+                        refresh.insert(0,button("Открыть мой счёт","crypto:pending","success"))
+                return card(f"💎 Phantom(Root) · {TERMS[days]}\nВсе ключи в резерве · {reserved} шт."
+                            "\nНеоплаченные ключи вернутся в продажу после закрытия счетов.", refresh)
             return card(f"💎 Phantom(Root) · {TERMS[days]}\n🔴 Ключи закончились.", refresh)
         unit = stars(cents)
         vip = bool(vip_chat(db))
@@ -633,13 +652,13 @@ def process_update(db, update, admin):
                           (uid, cmd[6:])).fetchone()
         if sale:
             return deliver(db, uid, sale["charge"], product(db, f"item:{sale['product']}"))
-        return send(uid, "Покупка не найдена.", [back])
+        return show(uid, "Покупка не найдена.", [back])
     if cmd.startswith("get:"):
         sale = db.execute("SELECT * FROM sales WHERE buyer=? AND product=? AND refunded=0",
                           (uid, cmd[4:])).fetchone()
         if sale:
             return deliver(db, uid, sale["charge"], product(db, "item:"+cmd[4:]))
-        return send(uid, "Покупка не найдена. /paysupport")
+        return show(uid, "Покупка не найдена. /paysupport")
     if cmd == "/orders":
         rows = db.execute("""SELECT sales.rowid AS num,title FROM products JOIN sales ON product=id
                              WHERE buyer=? AND refunded=0 ORDER BY num DESC""", (uid,))
@@ -649,9 +668,9 @@ def process_update(db, update, admin):
             web.init(db)
             if db.execute("SELECT 1 FROM web_orders JOIN invoices USING(id) WHERE state='pending' AND buyer=?", (uid,)).fetchone():
                 buttons.insert(0,button("Открыть текущий счёт","crypto:pending"))
-        return send(uid, "Мои покупки" if buttons else "Покупок пока нет.", buttons+[button("← Профиль", "/profile")], icon=("🛍", NEWS["🛍"]))
+        return show(uid, "Мои покупки" if buttons else "Покупок пока нет.", buttons+[button("← Профиль", "/profile")], icon=("🛍", NEWS["🛍"]))
     rows = [button("🖥 Каталог", "/catalog"), button("☺️ Профиль", "/profile", "success")]
-    send(uid, "Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.", rows, icon=("🛍", NEWS["🛍"]))
+    show(uid, "Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.", rows, icon=("🛍", NEWS["🛍"]))
 
 
 if __name__ == "__main__":

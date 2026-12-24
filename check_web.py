@@ -109,3 +109,23 @@ class Checkout(unittest.TestCase):
             create.reset_mock()
             self.assertTrue(bot.owns_vip(db,42))
             db.close()
+
+    @patch.dict(os.environ,CRYPTO_PAY_TOKEN="test")
+    @patch("bot.api")
+    @patch("web.create",return_value=("abc","https://t.me/example"))
+    def test_all_reserved(self, create, api):
+        db=bot.open_store(":memory:")
+        web.init(db)
+        with db:
+            db.execute("INSERT INTO products(title,file) VALUES('Phantom',?)",(bot.VIP,))
+            db.execute("INSERT INTO stock(code) VALUES('TEST')")
+        web.reserve(db,42,"CryptoBot",1,70)
+        for user in (42,43):
+            bot.handle(db,{"message":{"chat":{"id":user,"type":"private"},"text":"qty:1:1"}},1)
+            self.assertIn("в резерве",api.call_args.kwargs["text"])
+            self.assertEqual("crypto:pending" in str(api.call_args.kwargs["reply_markup"]),user==42)
+        row=db.execute("SELECT * FROM web_orders JOIN invoices USING(id)").fetchone()
+        with patch("web.status",return_value="expired"):
+            web.settle(db,row)
+        self.assertEqual(bot.stock_label(db,1),"1 шт.")
+        db.close()
