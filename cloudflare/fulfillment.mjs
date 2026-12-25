@@ -14,7 +14,7 @@ export async function telegram(env, method, body, request = fetch, fallback = fa
       /custom.?emoji|entit|button|reply markup/i.test(data?.description ?? "")) {
     return telegram(env,method,original,request,true);
   }
-  if (!response.ok || !data?.ok) throw new Error(`Telegram ${method} failed (${response.status})`);
+  if (!response.ok || !data?.ok) throw new Error(`Telegram ${method} failed (${response.status}): ${data?.description ?? ""}`);
   return data.result;
 }
 

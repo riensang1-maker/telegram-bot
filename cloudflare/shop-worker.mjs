@@ -14,6 +14,28 @@ async function show(env, chat, text, rows) {
   return telegram(env,"sendMessage",{chat_id:chat,text,entities:starEntities(text),reply_markup:inline(rows)});
 }
 
+async function invoiceLink(env, invoice) {
+  return telegram(env,"createInvoiceLink",{
+    title:"FaustShop · Ключи",description:"Выдача после оплаты",payload:invoice.payload,
+    currency:"XTR",provider_token:"",prices:[{label:"Ключи",amount:invoice.amount}],
+  });
+}
+
+async function updateCard(env, message, buyer, text, rows) {
+  if (message.message_id) {
+    try {
+      await telegram(env,message.photo?"editMessageCaption":"editMessageText",{
+        chat_id:buyer,message_id:message.message_id,reply_markup:inline(rows),
+        ...(message.photo ? {caption:text} : {text}),
+      });
+      return;
+    } catch (error) {
+      if (/message is not modified/i.test(error.message)) return;
+    }
+  }
+  return show(env,buyer,text,rows);
+}
+
 async function handleUpdate(env, update) {
   const shop = new ShopOrders(env.DB);
   const q = update.pre_checkout_query;
@@ -103,10 +125,14 @@ async function handleUpdate(env, update) {
   if (command === "/paysupport") return show(env,buyer,`☺️ Помощь\n\nПоддержка ${env.SUPPORT ?? ""}`,[[menu]]);
   const pending = () => env.DB.prepare(`SELECT i.*,w.provider,w.external,w.link FROM web_orders w
     JOIN invoices i USING(id) WHERE w.state='pending' AND i.buyer=? ORDER BY i.id DESC LIMIT 1`).bind(buyer).first();
-  const showPending = row => show(env,buyer,`Счёт · ${row.provider} · ${(row.amount/100).toFixed(2)} USDT`,[
-    [{text:"Оплатить",url:row.link}],[button("Проверить оплату",`check:${row.id}`)],
-    [button("Отменить счёт",`confirm:${row.id}`)],[button("← Мои покупки","/orders")],
-  ]);
+  const showPending = (row, returnTo, edit=false) => {
+    const text=`💎 ${row.provider} · ${(row.amount/100).toFixed(2)} USDT`;
+    const rows=[
+      [{text:"Оплатить",url:row.link}],[button("Проверить оплату",`check:${row.id}`)],
+      [button("Отменить счёт",`confirm:${row.id}`)],[returnTo ?? button("← Мои покупки","/orders")],
+    ];
+    return edit ? updateCard(env,message,buyer,text,rows) : show(env,buyer,text,rows);
+  };
   if (command === "/orders") {
     const {results} = await env.DB.prepare(`SELECT s.rowid AS number,v.name,v.term FROM sales s
       JOIN invoices i ON i.charge=s.charge LEFT JOIN variants v ON v.id=i.days
@@ -119,7 +145,7 @@ async function handleUpdate(env, update) {
   }
   if (command === "pending") {
     const row=await pending();
-    if (row) return showPending(row);
+    if (row) return showPending(row,undefined,Boolean(callback));
     return show(env,buyer,"Активного счёта нет.",[[button("Мои покупки","/orders")]]);
   }
   const paymentAction=/^(check|confirm|cancel):(\d{1,15})$/.exec(command);
@@ -195,8 +221,16 @@ async function handleUpdate(env, update) {
     const rows = [[button("−",`item:${variant}:${qty-1}`),button(`${qty} шт.`,command),button("+",`item:${variant}:${qty+1}`)]];
     for (const provider of allowed) {
       if (provider==="Stars" || (provider==="CryptoBot" ? env.CRYPTO_PAY_TOKEN : env.XROCKET_TOKEN)) {
-        const key=button(provider==="Stars"?"Telegram Stars":provider,`buy:${provider}:${variant}:${qty}`);
-        if (provider==="Stars") key.icon_custom_emoji_id=STAR;
+        let key=button(provider==="Stars"?"Telegram Stars":provider,`buy:${provider}:${variant}:${qty}`);
+        if (provider==="Stars") {
+          try {
+            const invoice=await shop.newInvoice({buyer,variant,quantity:qty,provider:null,now:clock()});
+            if (!invoice) continue;
+            key={text:"Telegram Stars",url:await invoiceLink(env,invoice),icon_custom_emoji_id:STAR};
+          } catch {
+            continue;
+          }
+        }
         rows.push([key]);
       }
     }
@@ -222,13 +256,12 @@ async function handleUpdate(env, update) {
     const invoice = await shop.newInvoice({buyer,variant:Number(variant),quantity:Number(quantity),provider,now:clock()});
     if (!invoice) {
       const open = provider && await pending();
-      if (open) return showPending(open);
+      if (open) return showPending(open,button("← К товару",`item:${variant}:${quantity}`),true);
       return show(env,buyer,"Счёт недоступен. Обнови карточку товара.",[[menu]]);
     }
     let link;
     if (!provider) {
-      link = await telegram(env,"createInvoiceLink",{title:"FaustShop · Ключи",description:"Выдача после оплаты",
-        payload:invoice.payload,currency:"XTR",provider_token:"",prices:[{label:"Ключи",amount:invoice.amount}]});
+      link = await invoiceLink(env,invoice);
     } else {
       try {
         const external = await createCryptoInvoice(env,provider,invoice);
@@ -241,7 +274,11 @@ async function handleUpdate(env, update) {
         return show(env,buyer,"Не удалось открыть счёт. Попробуйте снова.",[[menu]]);
       }
     }
-    return show(env,buyer,"Счёт готов.",[[{text:"Оплатить",url:link}],[menu]]);
+    const back=button("← К товару",`item:${variant}:${quantity}`);
+    if (provider) return showPending({...invoice,provider,link},back,true);
+    return updateCard(env,message,buyer,`Оплата · ${invoice.amount} ⭐`,[
+      [{text:"Telegram Stars",url:link}],[back],
+    ]);
   }
 }
 

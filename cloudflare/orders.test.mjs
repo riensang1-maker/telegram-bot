@@ -123,9 +123,11 @@ test("Stars webhook delivers one receipt and ignores a duplicate Telegram update
     return worker.fetch(new Request("https://shop.test/telegram",{method:"POST",
       headers:{"X-Telegram-Bot-Api-Secret-Token":secret},body:JSON.stringify(data)}),env);
   }
-  const buy={update_id:1,callback_query:{id:"click",from,message,data:"buy:Stars:1:1"}};
+  const buy={update_id:1,callback_query:{id:"click",from,message,data:"item:1:1"}};
   assert.equal((await update(buy,"wrong")).status,403);
   assert.equal((await update(buy)).status,200);
+  assert.ok(calls.find(c=>c.method==="editMessageText").body.reply_markup.inline_keyboard.flat().some(key=>key.url==="https://t.me/invoice"));
+  assert.ok(!calls.some(c=>c.method==="sendMessage"));
   const payload=calls.find(c=>c.method==="createInvoiceLink").body.payload;
   const payment={invoice_payload:payload,total_amount:55,currency:"XTR"};
   const checkout={update_id:2,pre_checkout_query:{...payment,from,id:"checkout"}};
