@@ -1,0 +1,265 @@
+import { adminPanel } from "./admin.mjs";
+import { ShopOrders } from "./orders.mjs";
+import { cancelCryptoInvoice, createCryptoInvoice, reconcileCrypto } from "./providers.mjs";
+import { deliverInvoice, telegram } from "./fulfillment.mjs";
+
+const clock = () => Math.floor(Date.now()/1000);
+const allowed = new Set(["CryptoBot","xRocket","Stars"]);
+const inline = (rows) => ({inline_keyboard:rows});
+const button = (text, callback_data) => ({text,callback_data});
+const menu = button("← Меню","/start");
+
+async function show(env, chat, text, rows) {
+  return telegram(env,"sendMessage",{chat_id:chat,text,reply_markup:inline(rows)});
+}
+
+async function handleUpdate(env, update) {
+  const shop = new ShopOrders(env.DB);
+  const q = update.pre_checkout_query;
+  if (q) {
+    const ok = await shop.approveStars({payload:q.invoice_payload,buyer:q.from.id,
+      amount:q.total_amount,currency:q.currency,checkout:q.id},clock());
+    await telegram(env,"answerPreCheckoutQuery",{pre_checkout_query_id:q.id,ok,
+      ...(!ok && {error_message:"Счёт недоступен. Открой карточку заново."})});
+    return;
+  }
+  if (update.chat_join_request) {
+    const {chat,from} = update.chat_join_request;
+    const eligible = await env.DB.prepare(`SELECT 1 FROM vip_group g, sales s
+      JOIN products p ON p.id=s.product LEFT JOIN invoices i ON i.charge=s.charge
+      WHERE g.chat=? AND s.buyer=? AND s.refunded=0 AND p.file='vip:phantom'
+      AND coalesce(i.vip,1)=1 LIMIT 1`).bind(chat.id,from.id).first();
+    if (eligible) await telegram(env,"approveChatJoinRequest",{chat_id:chat.id,user_id:from.id});
+    return;
+  }
+  const callback = update.callback_query;
+  const message = update.message ?? callback?.message;
+  if (message?.chat?.type !== "private") {
+    if (["group","supergroup"].includes(message?.chat?.type) &&
+        /^\/bindvip(?:@\w+)?$/.test(message.text ?? "") &&
+        message.from?.id === Number(env.ADMIN_ID)) {
+      await env.DB.prepare("INSERT OR IGNORE INTO vip_group VALUES(1,?)").bind(message.chat.id).run();
+      const group = await env.DB.prepare("SELECT chat FROM vip_group WHERE id=1").first();
+      await show(env,message.chat.id,group?.chat === message.chat.id ? "VIP-группа подключена." : "VIP-группа уже подключена.",[]);
+    }
+    return;
+  }
+  const buyer = message.chat.id;
+  if ((callback?.from ?? message.from)?.id !== buyer) return;
+  const p = message.successful_payment;
+  if (p) {
+    const payment = {payload:p.invoice_payload,buyer,amount:p.total_amount,
+      currency:p.currency,charge:p.telegram_payment_charge_id};
+    const order = await shop.recordStars(payment);
+    if (order && !order.delivered) await deliverInvoice(env,order.id,buyer);
+    if (!order) {
+      await show(env,buyer,"Заказ требует проверки. Напишите в /paysupport.",[]);
+    }
+    return;
+  }
+  if (message.refunded_payment?.currency === "XTR") {
+    await env.DB.prepare("UPDATE sales SET refunded=1 WHERE charge=? AND buyer=?")
+      .bind(message.refunded_payment.telegram_payment_charge_id,buyer).run();
+    return;
+  }
+  if (callback) await telegram(env,"answerCallbackQuery",{callback_query_id:callback.id});
+  const command = callback?.data ?? message.text ?? "";
+  if (await adminPanel(env,buyer,command,message,callback)) return;
+  if (command.startsWith("/start")) {
+    return show(env,buyer,"Добро пожаловать в FaustShop!",[
+      [button("🖥 Каталог","/catalog")],[button("🥺 Профиль","/profile")],
+    ]);
+  }
+  if (command === "/profile") {
+    const rows = [[button("Мои покупки","/orders")],[button("Помощь","/paysupport")],[menu]];
+    if (buyer === Number(env.ADMIN_ID)) rows.splice(2,0,[button("Админ-панель","/admin")]);
+    if (env.CHANNEL_URL) rows.splice(2,0,[{text:"Наш канал",url:env.CHANNEL_URL}]);
+    return show(env,buyer,`Профиль\nTelegram ID · ${buyer}`,rows);
+  }
+  if (command === "/paysupport") return show(env,buyer,`Поддержка ${env.SUPPORT ?? ""}`,[[menu]]);
+  const pending = () => env.DB.prepare(`SELECT i.*,w.provider,w.external,w.link FROM web_orders w
+    JOIN invoices i USING(id) WHERE w.state='pending' AND i.buyer=? ORDER BY i.id DESC LIMIT 1`).bind(buyer).first();
+  const showPending = row => show(env,buyer,`Счёт · ${row.provider} · ${(row.amount/100).toFixed(2)} USDT`,[
+    [{text:"Оплатить",url:row.link}],[button("Проверить оплату",`check:${row.id}`)],
+    [button("Отменить счёт",`confirm:${row.id}`)],[button("← Мои покупки","/orders")],
+  ]);
+  if (command === "/orders") {
+    const {results} = await env.DB.prepare(`SELECT s.rowid AS number,v.name,v.term FROM sales s
+      JOIN invoices i ON i.charge=s.charge LEFT JOIN variants v ON v.id=i.days
+      WHERE s.buyer=? AND s.refunded=0 ORDER BY s.rowid DESC LIMIT 30`).bind(buyer).all();
+    const open = await pending();
+    return show(env,buyer,"Мои покупки",[
+      ...(open ? [[button("Открыть текущий счёт","pending")]] : []),
+      ...results.map(r=>[button(`№${r.number} · ${r.name ?? ""} ${r.term ?? ""}`,`order:${r.number}`)]),[menu],
+    ]);
+  }
+  if (command === "pending") {
+    const row=await pending();
+    if (row) return showPending(row);
+    return show(env,buyer,"Активного счёта нет.",[[button("Мои покупки","/orders")]]);
+  }
+  const paymentAction=/^(check|confirm|cancel):(\d{1,15})$/.exec(command);
+  if (paymentAction && callback) {
+    const row=await pending();
+    if (!row || row.id!==Number(paymentAction[2])) {
+      return show(env,buyer,"Счёт закрыт. Проверь «Мои покупки».",[[button("Мои покупки","/orders")]]);
+    }
+    if (paymentAction[1]==="confirm") {
+      return show(env,buyer,"Отменить счёт? Если уже оплатил, сначала проверь статус.",[
+        [button("Да, отменить",`cancel:${row.id}`)],[button("← К счёту","pending")],
+      ]);
+    }
+    if (paymentAction[1]==="cancel") {
+      const cancelled=await cancelCryptoInvoice(env,shop,row);
+      return show(env,buyer,cancelled?"Счёт отменён.":"Отмена не подтверждена. Проверь состояние счёта.",
+        [[button("Мои покупки","/orders")]]);
+    }
+    const settled=await reconcileCrypto(env,shop,row);
+    if (settled) return deliverInvoice(env,settled.id,buyer);
+    return show(env,buyer,"Оплата пока не подтверждена.",[[button("← К счёту","pending")]]);
+  }
+  let match = /^order:(\d{1,15})$/.exec(command);
+  if (match) {
+    const order = await env.DB.prepare(`SELECT i.id FROM invoices i JOIN sales s ON i.charge=s.charge
+      WHERE s.rowid=? AND s.buyer=? AND s.refunded=0`).bind(Number(match[1]),buyer).first();
+    if (order && await deliverInvoice(env,order.id,buyer,{resend:true})) return;
+    return show(env,buyer,"Покупка недоступна. Проверьте /orders или напишите в /paysupport.",[[menu]]);
+  }
+  if (command === "/catalog") {
+    const {results} = await env.DB.prepare("SELECT id,title FROM categories WHERE visible ORDER BY id").all();
+    return show(env,buyer,"Каталог",[
+      ...results.map(c=>[button(c.title,`cat:${c.id}`)]),[menu],
+    ]);
+  }
+  match = /^cat:(\d{1,15})$/.exec(command);
+  if (match) {
+    const {results} = await env.DB.prepare(`SELECT c.*, (SELECT count(*) FROM stock s
+      WHERE s.days=c.id AND (s.request IS NULL OR EXISTS(
+        SELECT 1 FROM invoices i WHERE i.id=-s.request AND i.charge IS NULL))) AS remaining
+      FROM catalog c WHERE c.category=? ORDER BY c.id`).bind(Number(match[1])).all();
+    return show(env,buyer,"Выберите товар",[
+      ...results.map(c=>[button(`${c.name} · ${c.term} · ${c.remaining} шт.`,`item:${c.id}:1`)]),
+      [button("← Каталог","/catalog")],
+    ]);
+  }
+  match = /^item:(\d{1,15}):(\d{1,2})$/.exec(command);
+  if (match) {
+    const variant = Number(match[1]);
+    const item = await env.DB.prepare(`SELECT c.*,r.cents,(SELECT count(*) FROM stock
+      WHERE request IS NULL AND days=c.id) AS available
+      FROM catalog c JOIN rates r ON r.days=c.id WHERE c.id=?`).bind(variant).first();
+    if (!item || item.available<1) return show(env,buyer,"Свободных ключей сейчас нет.",[[button("← Каталог","/catalog")]]);
+    const qty = Math.max(1,Math.min(Number(match[2]),10,item.available));
+    const rows = [[button("−",`item:${variant}:${qty-1}`),button(`${qty} шт.`,command),button("+",`item:${variant}:${qty+1}`)]];
+    for (const provider of allowed) {
+      if (provider==="Stars" || (provider==="CryptoBot" ? env.CRYPTO_PAY_TOKEN : env.XROCKET_TOKEN)) {
+        rows.push([button(provider,`buy:${provider}:${variant}:${qty}`)]);
+      }
+    }
+    rows.push([button("← Назад",`cat:${item.category}`)]);
+    const stars = Math.max(1,Math.floor((item.cents*55+35)/70))*qty;
+    return show(env,buyer,`${item.name} · ${item.term}\nИтого · ${stars} ⭐ или ${(item.cents*qty/100).toFixed(2)} USDT`,rows);
+  }
+  match = /^buy:(Stars|CryptoBot|xRocket):(\d{1,15}):(\d{1,2})$/.exec(command);
+  if (match && callback) {
+    const [,,variant,quantity] = match;
+    const provider = match[1] === "Stars" ? null : match[1];
+    const invoice = await shop.newInvoice({buyer,variant:Number(variant),quantity:Number(quantity),provider,now:clock()});
+    if (!invoice) {
+      const open = provider && await pending();
+      if (open) return showPending(open);
+      return show(env,buyer,"Счёт недоступен. Обнови карточку товара.",[[menu]]);
+    }
+    let link;
+    if (!provider) {
+      link = await telegram(env,"createInvoiceLink",{title:"FaustShop · Ключи",description:"Выдача после оплаты",
+        payload:invoice.payload,currency:"XTR",provider_token:"",prices:[{label:"Ключи",amount:invoice.amount}]});
+    } else {
+      try {
+        const external = await createCryptoInvoice(env,provider,invoice);
+        if (!await shop.attachCryptoInvoice(invoice.id,provider,external.external,external.link)) {
+          throw new Error("Could not register provider invoice");
+        }
+        link = external.link;
+      } catch {
+        await shop.releaseUnsubmittedInvoice(invoice.id);
+        return show(env,buyer,"Не удалось открыть счёт. Попробуйте снова.",[[menu]]);
+      }
+    }
+    return show(env,buyer,"Счёт готов.",[[{text:"Оплатить",url:link}],[menu]]);
+  }
+}
+
+export default {
+  async fetch(request,env) {
+    const path = new URL(request.url).pathname;
+    if (path === "/health" && request.method === "GET") {
+      await env.DB.prepare("SELECT 1 FROM rates LIMIT 1").first();
+      return Response.json({status:"ok"});
+    }
+    if (path !== "/telegram" || request.method !== "POST") return new Response(null,{status:404});
+    if (!env.WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
+      return new Response(null,{status:403});
+    }
+    const update = await request.json().catch(()=>null);
+    if (!Number.isSafeInteger(update?.update_id)) return new Response(null,{status:400});
+    const owner = crypto.randomUUID();
+    const claimed = await env.DB.prepare(`INSERT INTO telegram_updates(update_id,owner,lease_until)
+      VALUES(?,?,?) ON CONFLICT(update_id) DO UPDATE SET owner=excluded.owner,lease_until=excluded.lease_until
+      WHERE telegram_updates.handled_at IS NULL AND telegram_updates.lease_until<=?`)
+      .bind(update.update_id,owner,clock()+60,clock()).run();
+    if (claimed.meta.changes !== 1) {
+      const existing = await env.DB.prepare("SELECT handled_at FROM telegram_updates WHERE update_id=?")
+        .bind(update.update_id).first();
+      return new Response(null,{status:existing?.handled_at ? 200 : 503});
+    }
+    try {
+      await handleUpdate(env,update);
+      await env.DB.prepare("UPDATE telegram_updates SET handled_at=? WHERE update_id=? AND owner=?")
+        .bind(clock(),update.update_id,owner).run();
+      return Response.json({ok:true});
+    } catch {
+      await env.DB.prepare("DELETE FROM telegram_updates WHERE update_id=? AND owner=? AND handled_at IS NULL")
+        .bind(update.update_id,owner).run();
+      return new Response(null,{status:503});
+    }
+  },
+  async scheduled(_event,env) {
+    const shop = new ShopOrders(env.DB);
+    const now = clock();
+    await shop.sweepExpired(now);
+    await env.DB.prepare("DELETE FROM telegram_updates WHERE handled_at < ?").bind(now - 604800).run();
+    const pending = await env.DB.prepare(`SELECT i.*,w.provider,w.external FROM web_orders w
+      JOIN invoices i USING(id) WHERE w.state='pending' ORDER BY w.id LIMIT 10`).all();
+    for (const invoice of pending.results) {
+      try {
+        await reconcileCrypto(env,shop,invoice);
+      } catch {
+        console.error("Payment check unavailable",invoice.id);
+      }
+    }
+    const notices = await env.DB.prepare(`SELECT n.charge,s.rowid AS number,s.buyer,v.name,v.term
+      FROM notices n JOIN sales s USING(charge) LEFT JOIN invoices i USING(charge)
+      LEFT JOIN variants v ON v.id=i.days ORDER BY s.rowid LIMIT 3`).all();
+    if (Number(env.ADMIN_ID)>0) {
+      for (const notice of notices.results) {
+        try {
+          await show(env,Number(env.ADMIN_ID),`Новая продажа · №${notice.number}\n${notice.name ?? ""} ${notice.term ?? ""}\nПокупатель · ${notice.buyer}`,[[button("Все заказы","admin:orders:0")]]);
+          await env.DB.prepare("DELETE FROM notices WHERE charge=?").bind(notice.charge).run();
+        } catch {
+          console.error("Sale notice pending",notice.number);
+          break;
+        }
+      }
+    }
+    const unshipped = await env.DB.prepare(`SELECT i.id,i.buyer FROM sales s JOIN invoices i USING(charge)
+      WHERE s.delivered=0 AND s.refunded=0 ORDER BY i.id LIMIT 5`).all();
+    for (const order of unshipped.results) {
+      try {
+        await deliverInvoice(env,order.id,order.buyer);
+      } catch {
+        console.error("Delivery pending",order.id);
+      }
+    }
+  },
+};

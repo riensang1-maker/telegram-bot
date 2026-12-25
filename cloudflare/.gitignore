@@ -1,0 +1,3 @@
+*.sql
+!schema.sql
+__pycache__/
