@@ -1,7 +1,8 @@
 export async function telegram(env, method, body, request = fetch) {
   if (!env.BOT_TOKEN) throw new Error("Missing Telegram configuration");
+  const media = body instanceof FormData;
   const response = await request(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
-    method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify(body),
+    method:"POST", headers:media ? undefined : {"content-type":"application/json"}, body:media ? body : JSON.stringify(body),
     redirect:"error", signal:AbortSignal.timeout(8000),
   });
   const data = await response.json().catch(() => null);
@@ -51,7 +52,7 @@ export async function deliverInvoice(env, invoiceId, buyer, {resend=false, send=
       ? `${invoice.amount} ⭐` : `${(invoice.amount/100).toFixed(2)} USDT`;
     const text = `✔️ Заказ №${invoice.number}\n\n${invoice.name ?? "Ключ"} · ${invoice.term ?? ""}\n`
       + `Оплачено · ${amount}\n\n${codes.join("\n")}\n\nПовторная выдача доступна в «Моих покупках».`;
-    await send(env,"sendMessage",{chat_id:buyer,text,reply_markup:{inline_keyboard:keyboard}});
+    await send(env,"sendMessage",{chat_id:buyer,text,entities:starEntities(text),reply_markup:{inline_keyboard:keyboard}});
     await db.prepare(`UPDATE sales SET delivered=1 WHERE charge=? AND refunded=0
       AND EXISTS(SELECT 1 FROM delivery_claims WHERE invoice_id=? AND owner=?)`)
       .bind(invoice.charge,invoiceId,owner).run();
@@ -59,4 +60,13 @@ export async function deliverInvoice(env, invoiceId, buyer, {resend=false, send=
   } finally {
     await db.prepare("DELETE FROM delivery_claims WHERE invoice_id=? AND owner=?").bind(invoiceId,owner).run();
   }
+}
+
+
+export const STAR = "5438496463044752972";
+
+export function starEntities(text) {
+  return [...text.matchAll(/⭐/g)].map(match=>({
+    type:"custom_emoji",offset:match.index,length:1,custom_emoji_id:STAR,
+  }));
 }

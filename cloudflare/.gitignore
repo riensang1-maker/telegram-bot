@@ -1,3 +1,5 @@
 *.sql
 !schema.sql
 __pycache__/
+.production-entry.mjs
+.banner-data.mjs

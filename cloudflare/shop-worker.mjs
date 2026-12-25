@@ -1,7 +1,7 @@
 import { adminPanel } from "./admin.mjs";
 import { ShopOrders } from "./orders.mjs";
 import { cancelCryptoInvoice, createCryptoInvoice, reconcileCrypto } from "./providers.mjs";
-import { deliverInvoice, telegram } from "./fulfillment.mjs";
+import { deliverInvoice, telegram, starEntities, STAR } from "./fulfillment.mjs";
 
 const clock = () => Math.floor(Date.now()/1000);
 const allowed = new Set(["CryptoBot","xRocket","Stars"]);
@@ -10,7 +10,7 @@ const button = (text, callback_data) => ({text,callback_data});
 const menu = button("← Меню","/start");
 
 async function show(env, chat, text, rows) {
-  return telegram(env,"sendMessage",{chat_id:chat,text,reply_markup:inline(rows)});
+  return telegram(env,"sendMessage",{chat_id:chat,text,entities:starEntities(text),reply_markup:inline(rows)});
 }
 
 async function handleUpdate(env, update) {
@@ -66,9 +66,17 @@ async function handleUpdate(env, update) {
   const command = callback?.data ?? message.text ?? "";
   if (await adminPanel(env,buyer,command,message,callback)) return;
   if (command.startsWith("/start")) {
-    return show(env,buyer,"Добро пожаловать в FaustShop!",[
-      [button("🖥 Каталог","/catalog")],[button("🥺 Профиль","/profile")],
-    ]);
+    const text = "Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.";
+    const rows = [[button("🖥 Каталог","/catalog")],[button("🥺 Профиль","/profile")]];
+    if (env.BANNER_BASE64) {
+      const form=new FormData();
+      form.set("chat_id",String(buyer));
+      form.set("caption",text);
+      form.set("reply_markup",JSON.stringify(inline(rows)));
+      form.set("photo",new Blob([Uint8Array.fromBase64(env.BANNER_BASE64)],{type:"image/jpeg"}),"banner.jpg");
+      try { return await telegram(env,"sendPhoto",form); } catch { /* keep menu accessible */ }
+    }
+    return show(env,buyer,text,rows);
   }
   if (command === "/profile") {
     const rows = [[button("Мои покупки","/orders")],[button("Помощь","/paysupport")],[menu]];
@@ -153,12 +161,25 @@ async function handleUpdate(env, update) {
     const rows = [[button("−",`item:${variant}:${qty-1}`),button(`${qty} шт.`,command),button("+",`item:${variant}:${qty+1}`)]];
     for (const provider of allowed) {
       if (provider==="Stars" || (provider==="CryptoBot" ? env.CRYPTO_PAY_TOKEN : env.XROCKET_TOKEN)) {
-        rows.push([button(provider,`buy:${provider}:${variant}:${qty}`)]);
+        const key=button(provider==="Stars"?"Telegram Stars":provider,`buy:${provider}:${variant}:${qty}`);
+        if (provider==="Stars") key.icon_custom_emoji_id=STAR;
+        rows.push([key]);
       }
     }
     rows.push([button("← Назад",`cat:${item.category}`)]);
     const stars = Math.max(1,Math.floor((item.cents*55+35)/70))*qty;
-    return show(env,buyer,`${item.name} · ${item.term}\nИтого · ${stars} ⭐ или ${(item.cents*qty/100).toFixed(2)} USDT`,rows);
+    const text=`${item.name} · ${item.term}\nСвободно · ${item.available} шт.\nИтого · ${stars} ⭐ или ${(item.cents*qty/100).toFixed(2)} USDT`;
+    if (callback && message.message_id) {
+      try {
+        return await telegram(env,message.photo?"editMessageCaption":"editMessageText",{
+          chat_id:buyer,message_id:message.message_id,reply_markup:inline(rows),
+          ...(message.photo ? {caption:text,caption_entities:starEntities(text)} : {text,entities:starEntities(text)}),
+        });
+      } catch {
+        if (/^item:/.test(message.reply_markup?.inline_keyboard?.[0]?.[1]?.callback_data ?? "")) return;
+      }
+    }
+    return show(env,buyer,text,rows);
   }
   match = /^buy:(Stars|CryptoBot|xRocket):(\d{1,15}):(\d{1,2})$/.exec(command);
   if (match && callback) {

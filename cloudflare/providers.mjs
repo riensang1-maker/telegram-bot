@@ -16,7 +16,7 @@ export async function callProvider(env, provider, endpoint, payload, request = f
   if (!token) throw new Error("Payment provider is not configured");
   const response = await request(new URL(endpoint, config.base), {
     method: payload ? "POST" : "GET",
-    headers: {[header]: token, accept: "application/json", "content-type": "application/json"},
+    headers: {[header]: token, "User-Agent":"FaustShop-Checkout/1.0", accept: "application/json", "content-type": "application/json"},
     body: payload && JSON.stringify(payload),
     redirect: "error",
     signal: AbortSignal.timeout(8000),
