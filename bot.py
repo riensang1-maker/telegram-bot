@@ -480,26 +480,39 @@ def checkout(db, q):
         **({} if ok else {"error_message":"Счёт недоступен. Обновите карточку товара."}))
 
 
+def reserved_for_invoice(db, row):
+    return db.execute(
+        "SELECT count(*) FROM stock WHERE request=? AND days=?",
+        (-row["id"], row["days"]),
+    ).fetchone()[0] == row["qty"]
+
+
 def paid(db, uid, p, admin):
     charge = p["telegram_payment_charge_id"]
-    row = db.execute("SELECT * FROM invoices WHERE payload=?", (p["invoice_payload"],)).fetchone()
-    if row and row["charge"] == charge:
-        sale = db.execute("SELECT * FROM sales WHERE charge=?", (charge,)).fetchone()
-        if sale and sale["buyer"] == uid and not sale["delivered"] and not sale["refunded"]:
-            deliver(db, uid, charge, product(db, f"item:{sale['product']}"))
-        return
-    if (not matches(row,uid,p) or row["charge"] or not row["checkout"] or
-            db.execute("SELECT count(*) FROM stock WHERE request=?", (-row["id"],)).fetchone()[0] != row["qty"]):
-        try:
-            api("refundStarPayment", user_id=uid, telegram_payment_charge_id=charge)
-        except OSError:
-            return send(admin, f"Проверьте возврат за невыданный заказ · {uid} · {charge}")
-        return send(uid, "Не удалось выдать заказ. Оплата возвращена в Stars. /paysupport")
+    pid = None
     with db:
-        pid = db.execute("SELECT id FROM products WHERE file=? ORDER BY id DESC LIMIT 1", (VIP,)).fetchone()[0]
-        db.execute("UPDATE invoices SET charge=? WHERE id=?", (charge,row["id"]))
-        db.execute("INSERT INTO sales(charge,buyer,product) VALUES(?,?,?)", (charge,uid,pid))
-    deliver(db, uid, charge, product(db, f"item:{pid}"))
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM invoices WHERE payload=?", (p["invoice_payload"],)).fetchone()
+        sale = db.execute("SELECT * FROM sales WHERE charge=?", (charge,)).fetchone()
+        if sale:
+            if (matches(row, uid, p) and row["charge"] == charge and sale["buyer"] == uid
+                    and not sale["delivered"] and not sale["refunded"]):
+                pid = sale["product"]
+            else:
+                return
+        elif matches(row, uid, p) and not row["charge"] and row["checkout"] and reserved_for_invoice(db, row):
+            item = db.execute("SELECT id FROM products WHERE file=? ORDER BY id DESC LIMIT 1", (VIP,)).fetchone()
+            if item:
+                pid = item["id"]
+                db.execute("UPDATE invoices SET charge=? WHERE id=?", (charge, row["id"]))
+                db.execute("INSERT INTO sales(charge,buyer,product) VALUES(?,?,?)", (charge, uid, pid))
+    if pid is not None:
+        return deliver(db, uid, charge, product(db, f"item:{pid}"))
+    try:
+        api("refundStarPayment", user_id=uid, telegram_payment_charge_id=charge)
+    except OSError:
+        return send(admin, f"Проверьте возврат за невыданный заказ · {uid} · {charge}")
+    return send(uid, "Не удалось выдать заказ. Оплата возвращена в Stars. /paysupport")
 
 
 def owns_vip(db, uid):
@@ -508,12 +521,19 @@ def owns_vip(db, uid):
 
 
 def deliver(db, buyer, charge, item):
+    sale = db.execute(
+        "SELECT rowid AS num, * FROM sales WHERE charge=? AND buyer=? AND refunded=0",
+        (charge, buyer),
+    ).fetchone()
+    if not sale or not item or sale["product"] != item["id"]:
+        return
     if item["file"] == VIP:
         order = db.execute("SELECT * FROM invoices WHERE charge=?", (charge,)).fetchone()
+        if order and (order["buyer"] != buyer or not reserved_for_invoice(db, order)):
+            return send(buyer, "Заказ требует проверки. Напишите в /paysupport.")
         rid = -order["id"] if order else charge[7:] if charge.startswith("manual:") else None
         entries = db.execute("SELECT code,days FROM stock WHERE request=?", (rid,)).fetchall()
         codes = [r["code"] for r in entries]
-        sale = db.execute("SELECT rowid AS num, delivered FROM sales WHERE charge=?", (charge,)).fetchone()
         receipt = f"Заказ №{sale['num']}" if sale else "Ваш заказ"
         if sale and not sale["delivered"]:
             receipt += " · готов"

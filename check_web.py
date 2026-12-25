@@ -32,6 +32,27 @@ class Checkout(unittest.TestCase):
             deliver.reset_mock()
             db.close()
 
+    @patch("bot.deliver")
+    @patch("web.status",return_value="paid")
+    @patch("web.create",return_value=("7","https://t.me/example"))
+    def test_paid_crypto_with_wrong_reserved_variant(self, create, status, deliver):
+        with tempfile.TemporaryDirectory() as temp:
+            db = bot.open_store(temp+"/test.db")
+            self.addCleanup(db.close)
+            web.init(db)
+            with db:
+                db.execute("INSERT INTO products(file) VALUES(?)", (bot.VIP,))
+                db.execute("INSERT INTO stock(code) VALUES('TEST')")
+            web.reserve(db,42,"CryptoBot",1,70)
+            row = db.execute("SELECT * FROM web_orders JOIN invoices USING(id)").fetchone()
+            with db:
+                db.execute("UPDATE stock SET days=7")
+            with self.assertRaises(ValueError):
+                web.settle(db,row)
+            deliver.assert_not_called()
+            self.assertEqual(db.execute("SELECT state FROM web_orders").fetchone()[0], "pending")
+            self.assertFalse(db.execute("SELECT 1 FROM sales").fetchone())
+
     @patch.dict(os.environ,SHOP_ORIGIN="https://example.org")
     def test_login(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(web,"DB",temp+"/test.db"):

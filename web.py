@@ -134,6 +134,8 @@ def settle(db,row):
         if state in ("expired","cancelled"):
             db.execute("UPDATE stock SET request=NULL WHERE request=?",(-oid,))
             return
+        if not bot.reserved_for_invoice(db, row):
+            raise ValueError("Paid invoice is missing its reserved keys")
         charge = "web:"+row["provider"]+":"+row["external"]
         pid = db.execute("SELECT id FROM products WHERE file=? ORDER BY id DESC LIMIT 1",(bot.VIP,)).fetchone()[0]
         db.execute("UPDATE invoices SET charge=? WHERE id=?",(charge,oid))

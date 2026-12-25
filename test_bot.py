@@ -378,6 +378,18 @@ class Shop(unittest.TestCase):
         self.assertEqual(bot.available(db,7),2)
         db.close()
 
+    @patch("bot.api")
+    def test_delivery_requires_matching_unrefunded_sale(self, api):
+        db = bot.open_store(":memory:")
+        self.addCleanup(db.close)
+        with db:
+            db.execute("INSERT INTO products(file) VALUES(?)", (bot.VIP,))
+            db.execute("INSERT INTO sales(charge,buyer,product,refunded) VALUES('refunded',2,1,1),('other',3,1,0)")
+        item = bot.product(db,"item:1")
+        for charge in ("unknown","refunded","other"):
+            bot.deliver(db,2,charge,item)
+        api.assert_not_called()
+
     @patch.dict("os.environ", VIP_CHAT_ID="-123")
     @patch("bot.api")
     def test_receipt(self, api):
