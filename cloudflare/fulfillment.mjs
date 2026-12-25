@@ -1,11 +1,19 @@
-export async function telegram(env, method, body, request = fetch) {
+import { telegramPresentation } from "./emoji.mjs";
+export async function telegram(env, method, body, request = fetch, fallback = false) {
   if (!env.BOT_TOKEN) throw new Error("Missing Telegram configuration");
+  const styled = ["sendMessage","sendPhoto","editMessageText","editMessageCaption"].includes(method);
+  const original=body;
+  if (styled) body=telegramPresentation(body,fallback);
   const media = body instanceof FormData;
   const response = await request(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
     method:"POST", headers:media ? undefined : {"content-type":"application/json"}, body:media ? body : JSON.stringify(body),
     redirect:"error", signal:AbortSignal.timeout(8000),
   });
   const data = await response.json().catch(() => null);
+  if (styled && !fallback && response.status===400 &&
+      /custom.?emoji|entit|button|reply markup/i.test(data?.description ?? "")) {
+    return telegram(env,method,original,request,true);
+  }
   if (!response.ok || !data?.ok) throw new Error(`Telegram ${method} failed (${response.status})`);
   return data.result;
 }
@@ -50,9 +58,16 @@ export async function deliverInvoice(env, invoiceId, buyer, {resend=false, send=
     keyboard.push([{text:"Мои покупки",callback_data:"/orders"}]);
     const amount = invoice.payload.startsWith("fs:")
       ? `${invoice.amount} ⭐` : `${(invoice.amount/100).toFixed(2)} USDT`;
-    const text = `✔️ Заказ №${invoice.number}\n\n${invoice.name ?? "Ключ"} · ${invoice.term ?? ""}\n`
+    const text = `✔️ Заказ №${invoice.number}\n\n💎 ${invoice.name ?? "Ключ"} · ${invoice.term ?? ""}\n`
       + `Оплачено · ${amount}\n\n${codes.join("\n")}\n\nПовторная выдача доступна в «Моих покупках».`;
-    await send(env,"sendMessage",{chat_id:buyer,text,entities:starEntities(text),reply_markup:{inline_keyboard:keyboard}});
+    const firstCode=text.indexOf("\n\n",text.indexOf("Оплачено"))+2;
+    let offset=firstCode;
+    const codeSpans=codes.map(code=>{
+      const span={type:"code",offset,length:code.length};
+      offset+=code.length+1;
+      return span;
+    });
+    await send(env,"sendMessage",{chat_id:buyer,text,entities:codeSpans,reply_markup:{inline_keyboard:keyboard}});
     await db.prepare(`UPDATE sales SET delivered=1 WHERE charge=? AND refunded=0
       AND EXISTS(SELECT 1 FROM delivery_claims WHERE invoice_id=? AND owner=?)`)
       .bind(invoice.charge,invoiceId,owner).run();

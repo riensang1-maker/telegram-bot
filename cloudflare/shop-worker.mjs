@@ -67,7 +67,7 @@ async function handleUpdate(env, update) {
   const command = callback?.data ?? message.text ?? "";
   if (await adminPanel(env,buyer,command,message,callback)) return;
   if (command.startsWith("/start")) {
-    const text = "Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.";
+    const text = "🛍 Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.";
     const rows = [[button("🖥 Каталог","/catalog")],[button("🥺 Профиль","/profile")]];
     if (env.BANNER_BASE64) {
       const form=new FormData();
@@ -83,7 +83,12 @@ async function handleUpdate(env, update) {
     const rows = [[button("Мои покупки","/orders")],[button("Помощь","/paysupport")],[menu]];
     if (buyer === Number(env.ADMIN_ID)) rows.splice(2,0,[button("Админ-панель","/admin")]);
     if (env.CHANNEL_URL) rows.splice(2,0,[{text:"Наш канал",url:env.CHANNEL_URL}]);
-    return show(env,buyer,`Профиль\nTelegram ID · ${buyer}`,rows);
+    const vip = await env.DB.prepare(`SELECT 1 FROM sales s JOIN products p ON p.id=s.product
+      LEFT JOIN invoices i ON i.charge=s.charge WHERE s.buyer=? AND s.refunded=0
+      AND p.file='vip:phantom' AND coalesce(i.vip,1)=1 LIMIT 1`).bind(buyer).first();
+    const user = callback?.from ?? message.from;
+    const name = [user.first_name,user.last_name].filter(Boolean).join(" ").replace(/[\r\n]/g," ") || "Покупатель";
+    return show(env,buyer,`🥺 FaustShop · Профиль\n\nИмя · ${name}\nTelegram ID · ${buyer}\nVIP · ${vip?"есть доступ":"нет доступа"}`,rows);
   }
   if (command === "/login") {
     if (await env.DB.prepare("SELECT 1 FROM blocked WHERE uid=?").bind(buyer).first()) {
@@ -95,7 +100,7 @@ async function handleUpdate(env, update) {
       [{text:"Открыть магазин",url:"https://faustshop.yisang.workers.dev/shop"}],
     ]);
   }
-  if (command === "/paysupport") return show(env,buyer,`Поддержка ${env.SUPPORT ?? ""}`,[[menu]]);
+  if (command === "/paysupport") return show(env,buyer,`☺️ Помощь\n\nПоддержка ${env.SUPPORT ?? ""}`,[[menu]]);
   const pending = () => env.DB.prepare(`SELECT i.*,w.provider,w.external,w.link FROM web_orders w
     JOIN invoices i USING(id) WHERE w.state='pending' AND i.buyer=? ORDER BY i.id DESC LIMIT 1`).bind(buyer).first();
   const showPending = row => show(env,buyer,`Счёт · ${row.provider} · ${(row.amount/100).toFixed(2)} USDT`,[
@@ -107,7 +112,7 @@ async function handleUpdate(env, update) {
       JOIN invoices i ON i.charge=s.charge LEFT JOIN variants v ON v.id=i.days
       WHERE s.buyer=? AND s.refunded=0 ORDER BY s.rowid DESC LIMIT 30`).bind(buyer).all();
     const open = await pending();
-    return show(env,buyer,"Мои покупки",[
+    return show(env,buyer,"🛍 Мои покупки",[
       ...(open ? [[button("Открыть текущий счёт","pending")]] : []),
       ...results.map(r=>[button(`№${r.number} · ${r.name ?? ""} ${r.term ?? ""}`,`order:${r.number}`)]),[menu],
     ]);
@@ -159,7 +164,7 @@ async function handleUpdate(env, update) {
   }
   if (command === "/catalog") {
     const {results} = await env.DB.prepare("SELECT id,title FROM categories WHERE visible ORDER BY id").all();
-    return show(env,buyer,"Каталог",[
+    return show(env,buyer,"🖥 FaustShop · Каталог",[
       ...results.map(c=>[button(c.title,`cat:${c.id}`)]),[menu],
     ]);
   }
@@ -169,7 +174,7 @@ async function handleUpdate(env, update) {
       WHERE s.days=c.id AND (s.request IS NULL OR EXISTS(
         SELECT 1 FROM invoices i WHERE i.id=-s.request AND i.charge IS NULL))) AS remaining
       FROM catalog c WHERE c.category=? ORDER BY c.id`).bind(Number(match[1])).all();
-    return show(env,buyer,"Выберите товар",[
+    return show(env,buyer,`🎮 ${results[0]?.title ?? "Каталог"}\nВыберите товар`,[
       ...results.map(c=>[button(`${c.name} · ${c.term} · ${c.remaining} шт.`,`item:${c.id}:1`)]),
       [button("← Каталог","/catalog")],
     ]);
@@ -197,7 +202,7 @@ async function handleUpdate(env, update) {
     }
     rows.push([button("← Назад",`cat:${item.category}`)]);
     const stars = Math.max(1,Math.floor((item.cents*55+35)/70))*qty;
-    const text=`${item.name} · ${item.term}\nСвободно · ${item.available} шт.\nИтого · ${stars} ⭐ или ${(item.cents*qty/100).toFixed(2)} USDT`;
+    const text=`💎 ${item.name} · ${item.term}\n🎮 ${item.title}\n\n🟢 Свободно · ${item.available} шт.\n📊 Итого · ${stars} ⭐ или ${(item.cents*qty/100).toFixed(2)} USDT`;
     if (callback && message.message_id) {
       try {
         return await telegram(env,message.photo?"editMessageCaption":"editMessageText",{
