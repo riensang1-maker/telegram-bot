@@ -33,9 +33,13 @@ export async function adminPanel(env, owner, command, message, callback) {
   const clearFlow = () => db.prepare("DELETE FROM flow WHERE owner=?").bind(owner).run();
   if (command === "/admin") {
     await clearFlow();
-    return reply("FaustShop · Управление",[
+    const {results}=await db.prepare(`SELECT v.id,v.term,r.cents,
+      (SELECT count(*) FROM stock WHERE days=v.id AND request IS NULL) AS free
+      FROM variants v JOIN rates r ON r.days=v.id WHERE v.id IN (1,7) ORDER BY v.id`).all();
+    return reply("⚙️ FaustShop · Управление\nВыбери срок для управления ключами и ценой.",[
+      ...results.map(v=>btn(`${v.term} · ${Math.max(1,Math.floor((v.cents*55+35)/70))} ⭐ · ${v.free} шт.`,`admin:item:${v.id}`)),
       btn("Категории и товары","admin:cats"),btn("Все заказы","admin:orders:0"),
-      btn("Чёрный список","admin:blocked"),btn("Переслать клиентам","admin:broadcast"),btn("← Главное меню","/start"),
+      btn("Чёрный список","admin:blocked"),btn("Статистика","admin:stats:1"),btn("Переслать клиентам","admin:broadcast"),btn("← Главное меню","/start"),
     ]);
   }
   if (!callback && command.startsWith("/")) {
@@ -47,6 +51,20 @@ export async function adminPanel(env, owner, command, message, callback) {
     const id = /^\d{1,15}$/.test(idRaw ?? "") ? Number(idRaw) : 0;
     const prior=await db.prepare("SELECT step FROM flow WHERE owner=?").bind(owner).first();
     await clearFlow();
+    if (action==="stats") {
+      const periods=[["1","24 часа"],["7","7 дней"],["30","30 дней"],["all","Всё время"]];
+      const period=periods.find(([key])=>key===idRaw) ?? periods[0];
+      const since=period[0]==="all"?0:Math.floor(Date.now()/1000)-Number(period[0])*86400;
+      const totals=await db.prepare(`SELECT count(*) AS orders,coalesce(sum(i.qty),0) AS keys,
+        coalesce(sum(s.delivered=0),0) AS waiting,
+        coalesce(sum(CASE WHEN i.payload LIKE 'fs:%' THEN i.amount ELSE 0 END),0) AS stars,
+        coalesce(sum(CASE WHEN i.payload LIKE 'web:%' THEN i.amount ELSE 0 END),0) AS cents
+        FROM sales s JOIN invoices i ON i.charge=s.charge LEFT JOIN sale_times t ON t.charge=s.charge
+        WHERE s.refunded=0 AND coalesce(t.paid_at,0)>=?`).bind(since).first();
+      const buttons=periods.map(([key,label])=>btn(label,`admin:stats:${key}`)[0]);
+      return reply(`📊 Продажи · ${period[1]}\n\nОплачено заказов · ${totals.orders}\nКлючей · ${totals.keys}\nОжидают выдачи · ${totals.waiting}\n\nСумма до комиссий\n⭐ ${totals.stars} Stars\n💵 ${(totals.cents/100).toFixed(2)} USDT`,
+        [buttons.slice(0,2),buttons.slice(2),back]);
+    }
     if (action==="broadcast") {
       await setFlow("broadcast");
       return reply("Отправь сообщение для пересылки покупателям. Бот попросит подтверждение.");
