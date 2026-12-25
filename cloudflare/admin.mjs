@@ -97,13 +97,23 @@ export async function adminPanel(env, owner, command, message, callback) {
       ]);
     }
     if (action==="orders") {
-      const {results} = await db.prepare(`SELECT s.rowid AS number,s.buyer,s.refunded,s.delivered,v.name,v.term
+      const {results} = await db.prepare(`SELECT s.rowid AS number,s.buyer,s.refunded,s.delivered,v.name,v.term,i.amount,i.payload,w.provider
         FROM sales s LEFT JOIN invoices i ON i.charge=s.charge LEFT JOIN variants v ON v.id=i.days
+        LEFT JOIN web_orders w ON w.id=i.id
         ORDER BY s.rowid DESC LIMIT 6 OFFSET ?`).bind(id).all();
       const rows = [];
       if (id>0) rows.push(btn("← Предыдущие",`admin:orders:${id-5}`));
       if (results.length>5) rows.push(btn("Следующие →",`admin:orders:${id+5}`));
-      return reply("Заказы\n\n"+(results.slice(0,5).map(r=>`№${r.number} · ${r.buyer} · ${r.name ?? ""} ${r.term ?? ""}\n${r.refunded?"Возврат":r.delivered?"Выдан":"Ожидает выдачи"}`).join("\n\n") || "Пусто"),[...rows,back]);
+      const lines = results.slice(0,5).map(row=>{
+        const state = row.refunded ? "Возврат" : row.delivered ? "Выдан" : "Ожидает выдачи";
+        let payment = "Способ оплаты не записан";
+        if (row.payload?.startsWith("fs:")) payment = `${row.amount} ⭐ Telegram Stars`;
+        if (row.payload?.startsWith("web:")) {
+          payment = `${(row.amount/100).toFixed(2)} USDT` + (row.provider ? ` · ${row.provider}` : "");
+        }
+        return `№${row.number} · ${row.buyer} · ${row.name ?? ""} ${row.term ?? ""}\n${payment} · ${state}`;
+      });
+      return reply("Заказы\n\n"+(lines.join("\n\n") || "Пусто"),[...rows,back]);
     }
     if (["cat","newitem","catname","catvis"].includes(action)) {
       const category = await db.prepare("SELECT * FROM categories WHERE id=?").bind(id).first();
