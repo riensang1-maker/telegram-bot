@@ -18,7 +18,7 @@ export async function adminPanel(env, owner, command, message, callback) {
   const db = env.DB;
   const reply = async (text,rows=[back]) => {
     const options = {chat_id:owner,text,reply_markup:{inline_keyboard:rows}};
-    if (callback && !message.photo) {
+    if (callback && !message.photo && !message.video && !message.animation) {
       try {
         await telegram(env,"editMessageText",{...options,message_id:message.message_id});
         return true;

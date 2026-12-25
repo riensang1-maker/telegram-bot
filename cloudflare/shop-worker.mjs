@@ -23,10 +23,11 @@ async function invoiceLink(env, invoice) {
 
 async function updateCard(env, message, buyer, text, rows) {
   if (message.message_id) {
+    const media=message.photo || message.video || message.animation;
     try {
-      await telegram(env,message.photo?"editMessageCaption":"editMessageText",{
+      await telegram(env,media?"editMessageCaption":"editMessageText",{
         chat_id:buyer,message_id:message.message_id,reply_markup:inline(rows),
-        ...(message.photo ? {caption:text} : {text}),
+        ...(media ? {caption:text} : {text}),
       });
       return;
     } catch (error) {
@@ -96,7 +97,14 @@ async function handleUpdate(env, update) {
   if (command.startsWith("/start")) {
     const text = "🛍 Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.";
     const rows = [[button("🖥 Каталог","/catalog")],[button("🥺 Профиль","/profile")]];
-    if (env.BANNER_BASE64 && (!callback || (!message.photo && !receipt))) {
+    const openWithMedia=!callback || (!message.photo && !message.video && !message.animation && !receipt);
+    if (env.BANNER_VIDEO_FILE_ID && openWithMedia) {
+      try {
+        return await telegram(env,"sendVideo",{chat_id:buyer,video:env.BANNER_VIDEO_FILE_ID,
+          caption:text,supports_streaming:true,reply_markup:inline(rows)});
+      } catch { /* Keep the start menu accessible if Telegram rejects the media. */ }
+    }
+    if (env.BANNER_BASE64 && openWithMedia) {
       const form=new FormData();
       form.set("chat_id",String(buyer));
       form.set("caption",text);

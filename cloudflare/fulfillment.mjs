@@ -1,7 +1,7 @@
 import { telegramPresentation } from "./emoji.mjs";
 export async function telegram(env, method, body, request = fetch, fallback = false) {
   if (!env.BOT_TOKEN) throw new Error("Missing Telegram configuration");
-  const styled = ["sendMessage","sendPhoto","editMessageText","editMessageCaption"].includes(method);
+  const styled = ["sendMessage","sendPhoto","sendVideo","editMessageText","editMessageCaption"].includes(method);
   const original=body;
   if (styled) body=telegramPresentation(body,fallback);
   const media = body instanceof FormData;
