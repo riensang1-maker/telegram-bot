@@ -371,7 +371,7 @@ def panel(db, admin, cmd, message, callback, show):
         state("")
         return False
     if callback and cmd.startswith(("manage:", "add:", "remove:", "price:")):
-        action, value = cmd.split(":", 1)
+        action, value, *page = cmd.split(":")
         if not value.isdigit() or not mg.variant(db,value):
             return show(admin, "Неверный срок.", back)
         days = int(value)
@@ -384,12 +384,30 @@ def panel(db, admin, cmd, message, callback, show):
                          button("Название и срок",f"m:edit:{days}"),
                          button("Скрыть товар" if mg.variant(db,days)["visible"] else "Показать товар",f"m:hide:{days}"),
                          button("← Категория",f"m:cat:{mg.variant(db,days)['category']}")] + back)
+        if action == "remove":
+            state(f"remove:{days}")
+            offset = int(page[0]) if page and re.fullmatch(r"[0-9]{1,10}", page[0]) else 0
+            keys = db.execute(
+                "SELECT code FROM stock WHERE days=? AND request IS NULL ORDER BY rowid LIMIT 4 OFFSET ?",
+                (days, offset),
+            ).fetchall()
+            rows = []
+            if offset:
+                rows.append(button("← Предыдущие", f"remove:{days}:{max(0, offset-3)}"))
+            if len(keys) > 3:
+                rows.append(button("Следующие →", f"remove:{days}:{offset+3}"))
+            listing = "\n".join(key["code"] for key in keys[:3])
+            text = f"{mg.title(db, days)}\n"
+            if listing:
+                text += f"\nСвободные ключи\n{listing}\n\nОтправь ключи для удаления, каждый с новой строки."
+            else:
+                text += "\nНа этой странице нет свободных ключей."
+            return show(admin, text, rows + [button("← К товару", f"manage:{days}")] + back)
         state(cmd)
         if action == "add":
             return show(admin, f"Пополнение · {mg.title(db,days)}\n\nОдна строка — один ключ. Отправьте список или .txt в UTF-8."
                         "\nМожно отправлять несколько сообщений подряд. Для завершения нажмите «Готово».",add_controls(days))
         prompts = {
-                   "remove":"Пришлите свободные ключи для удаления по одному на строку.",
                    "price":"Введите цену в USD, например 3.50. Тенге пересчитываются автоматически."}
         return show(admin, mg.title(db,days) + "\n" + prompts[action], back)
     if callback and step.startswith("add:"):
