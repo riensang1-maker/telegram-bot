@@ -35,7 +35,7 @@ export async function adminPanel(env, owner, command, message, callback) {
     await clearFlow();
     return reply("FaustShop · Управление",[
       btn("Категории и товары","admin:cats"),btn("Все заказы","admin:orders:0"),
-      btn("Чёрный список","admin:blocked"),btn("← Главное меню","/start"),
+      btn("Чёрный список","admin:blocked"),btn("Переслать клиентам","admin:broadcast"),btn("← Главное меню","/start"),
     ]);
   }
   if (!callback && command.startsWith("/")) {
@@ -45,7 +45,22 @@ export async function adminPanel(env, owner, command, message, callback) {
   if (callback && command.startsWith("admin:")) {
     const [,action,idRaw,extra,tag] = command.split(":");
     const id = /^\d{1,15}$/.test(idRaw ?? "") ? Number(idRaw) : 0;
+    const prior=await db.prepare("SELECT step FROM flow WHERE owner=?").bind(owner).first();
     await clearFlow();
+    if (action==="broadcast") {
+      await setFlow("broadcast");
+      return reply("Отправь сообщение для пересылки покупателям. Бот попросит подтверждение.");
+    }
+    if (action==="confirmcast") {
+      if (!id || prior?.step!==`confirmcast:${id}`) return reply("Подтверждение устарело.");
+      const start=message.date ?? Math.floor(Date.now()/1000);
+      const batch=await db.batch([
+        db.prepare("INSERT OR IGNORE INTO broadcast_jobs(message,owner,created) VALUES(?,?,?)").bind(id,owner,start),
+        db.prepare(`INSERT OR IGNORE INTO broadcast_recipients(message,buyer)
+          SELECT ?,buyer FROM sales WHERE buyer<>? AND refunded=0 AND buyer NOT IN(SELECT uid FROM blocked)`).bind(id,owner),
+      ]);
+      return reply(`Пересылка поставлена в очередь · ${batch[1].meta.changes} получателей.`);
+    }
     if (action==="cats") {
       const {results} = await db.prepare("SELECT * FROM categories ORDER BY id LIMIT 60").all();
       return reply("Категории",[
@@ -127,6 +142,11 @@ export async function adminPanel(env, owner, command, message, callback) {
   if (!flow?.step) return false;
   const [action,value] = flow.step.split(":");
   const id=Number(value);
+  if (action==="broadcast") {
+    if (!message.message_id) return reply("Не удалось определить сообщение.");
+    await setFlow(`confirmcast:${message.message_id}`);
+    return reply("Переслать это сообщение покупателям?",[btn("Подтвердить пересылку",`admin:confirmcast:${message.message_id}`),back]);
+  }
   const parts=command.split("|").map(p=>p.trim());
   const validNames=parts.every(p=>p.length>=1 && p.length<=30 && !/[\r\n]/.test(p));
   let next="admin:cats";

@@ -9,3 +9,18 @@ CREATE TABLE IF NOT EXISTS telegram_updates (
   lease_until INTEGER NOT NULL,
   handled_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS broadcast_jobs (
+  message INTEGER PRIMARY KEY,
+  owner INTEGER NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS broadcast_recipients (
+  message INTEGER NOT NULL,
+  buyer INTEGER NOT NULL,
+  PRIMARY KEY(message,buyer)
+);
+CREATE TABLE IF NOT EXISTS browser_sessions (
+  token TEXT PRIMARY KEY,
+  buyer INTEGER NOT NULL,
+  expires INTEGER NOT NULL
+);

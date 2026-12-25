@@ -163,3 +163,20 @@ test("Only the configured owner can pick and delete an unreserved key", async t 
   await press(100,confirm,4);
   assert.deepEqual(sql.prepare("SELECT code FROM stock").all().map(r=>r.code),["reserved-key"]);
 });
+
+test("Web checkout consumes a Telegram login code exactly once", async t => {
+  const {db,sql}=fixture(t);
+  sql.exec("INSERT INTO web_login VALUES('exampleLoginCode0123456789',11,9999999999)");
+  const env={DB:db,CRYPTO_PAY_TOKEN:"fixture"};
+  const login = origin => worker.fetch(new Request("https://shop.test/shop",{method:"POST",
+    headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},
+    body:"code=exampleLoginCode0123456789"}),env);
+  assert.equal((await login("https://other.test")).status,403);
+  const ok=await login("https://shop.test");
+  assert.equal(ok.status,303);
+  assert.match(ok.headers.get("Set-Cookie"),/Secure; HttpOnly; SameSite=Strict/);
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM web_login").get().n,0);
+  const reused=await login("https://shop.test");
+  assert.equal(reused.status,200);
+  assert.equal(reused.headers.get("Set-Cookie"),null);
+});

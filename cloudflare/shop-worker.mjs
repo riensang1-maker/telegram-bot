@@ -1,3 +1,4 @@
+import { webCheckout } from "./web-checkout.mjs";
 import { adminPanel } from "./admin.mjs";
 import { ShopOrders } from "./orders.mjs";
 import { cancelCryptoInvoice, createCryptoInvoice, reconcileCrypto } from "./providers.mjs";
@@ -84,6 +85,16 @@ async function handleUpdate(env, update) {
     if (env.CHANNEL_URL) rows.splice(2,0,[{text:"Наш канал",url:env.CHANNEL_URL}]);
     return show(env,buyer,`Профиль\nTelegram ID · ${buyer}`,rows);
   }
+  if (command === "/login") {
+    if (await env.DB.prepare("SELECT 1 FROM blocked WHERE uid=?").bind(buyer).first()) {
+      return show(env,buyer,"Вход в магазин недоступен.",[[menu]]);
+    }
+    const code=crypto.randomUUID().replaceAll("-","");
+    await env.DB.prepare("REPLACE INTO web_login(code,buyer,expires) VALUES(?,?,?)").bind(code,buyer,clock()+300).run();
+    return show(env,buyer,`Код входа действует 5 минут.\n\n${code}`,[
+      [{text:"Открыть магазин",url:"https://faustshop.yisang.workers.dev/shop"}],
+    ]);
+  }
   if (command === "/paysupport") return show(env,buyer,`Поддержка ${env.SUPPORT ?? ""}`,[[menu]]);
   const pending = () => env.DB.prepare(`SELECT i.*,w.provider,w.external,w.link FROM web_orders w
     JOIN invoices i USING(id) WHERE w.state='pending' AND i.buyer=? ORDER BY i.id DESC LIMIT 1`).bind(buyer).first();
@@ -133,6 +144,19 @@ async function handleUpdate(env, update) {
     if (order && await deliverInvoice(env,order.id,buyer,{resend:true})) return;
     return show(env,buyer,"Покупка недоступна. Проверьте /orders или напишите в /paysupport.",[[menu]]);
   }
+  const watch = /^(watch|unwatch):(\d{1,15})$/.exec(command);
+  if (watch && callback) {
+    const variant=Number(watch[2]);
+    if (watch[1]==="unwatch") {
+      await env.DB.prepare("DELETE FROM watchers WHERE buyer=? AND days=?").bind(buyer,variant).run();
+      return show(env,buyer,"Уведомление отключено.",[[menu]]);
+    }
+    const inserted=await env.DB.prepare(`INSERT OR IGNORE INTO watchers
+      SELECT ?,id FROM catalog WHERE id=? AND NOT EXISTS (SELECT 1 FROM blocked WHERE uid=?)`)
+      .bind(buyer,variant,buyer).run();
+    return show(env,buyer,inserted.meta.changes?"Сообщу о поступлении ключей.":"Уведомление уже включено или товар недоступен.",
+      [[button("Отключить уведомление",`unwatch:${variant}`)],[menu]]);
+  }
   if (command === "/catalog") {
     const {results} = await env.DB.prepare("SELECT id,title FROM categories WHERE visible ORDER BY id").all();
     return show(env,buyer,"Каталог",[
@@ -156,7 +180,12 @@ async function handleUpdate(env, update) {
     const item = await env.DB.prepare(`SELECT c.*,r.cents,(SELECT count(*) FROM stock
       WHERE request IS NULL AND days=c.id) AS available
       FROM catalog c JOIN rates r ON r.days=c.id WHERE c.id=?`).bind(variant).first();
-    if (!item || item.available<1) return show(env,buyer,"Свободных ключей сейчас нет.",[[button("← Каталог","/catalog")]]);
+    if (!item || item.available<1) {
+      return show(env,buyer,"Свободных ключей сейчас нет.",[
+        ...(item?[[button("Сообщить о поступлении",`watch:${variant}`)]]:[]),
+        [button("← Каталог","/catalog")],
+      ]);
+    }
     const qty = Math.max(1,Math.min(Number(match[2]),10,item.available));
     const rows = [[button("−",`item:${variant}:${qty-1}`),button(`${qty} шт.`,command),button("+",`item:${variant}:${qty+1}`)]];
     for (const provider of allowed) {
@@ -214,6 +243,7 @@ async function handleUpdate(env, update) {
 export default {
   async fetch(request,env) {
     const path = new URL(request.url).pathname;
+    if (path === "/shop") return webCheckout(request,env);
     if (path === "/health" && request.method === "GET") {
       await env.DB.prepare("SELECT 1 FROM rates LIMIT 1").first();
       return Response.json({status:"ok"});
@@ -271,6 +301,28 @@ export default {
           console.error("Sale notice pending",notice.number);
           break;
         }
+      }
+    }
+    const broadcasts=await env.DB.prepare(`SELECT q.message,q.buyer,j.owner FROM broadcast_recipients q
+      JOIN broadcast_jobs j USING(message) ORDER BY j.created,q.buyer LIMIT 3`).all();
+    for (const row of broadcasts.results) {
+      try {
+        const denied=await env.DB.prepare("SELECT 1 FROM blocked WHERE uid=?").bind(row.buyer).first();
+        if (!denied) await telegram(env,"forwardMessage",{chat_id:row.buyer,from_chat_id:row.owner,message_id:row.message});
+        await env.DB.prepare("DELETE FROM broadcast_recipients WHERE message=? AND buyer=?").bind(row.message,row.buyer).run();
+      } catch {
+        console.error("Broadcast pending",row.message);
+      }
+    }
+    const subscriptions=await env.DB.prepare(`SELECT w.buyer,w.days,c.name,c.term FROM watchers w
+      JOIN catalog c ON c.id=w.days WHERE EXISTS(SELECT 1 FROM stock WHERE request IS NULL AND days=w.days)
+      AND NOT EXISTS(SELECT 1 FROM blocked WHERE uid=w.buyer) LIMIT 3`).all();
+    for (const row of subscriptions.results) {
+      try {
+        await show(env,row.buyer,`${row.name} · ${row.term} снова в наличии.`,[[button("Открыть товар",`item:${row.days}:1`)]]);
+        await env.DB.prepare("DELETE FROM watchers WHERE buyer=? AND days=?").bind(row.buyer,row.days).run();
+      } catch {
+        console.error("Restock notice pending");
       }
     }
     const unshipped = await env.DB.prepare(`SELECT i.id,i.buyer FROM sales s JOIN invoices i USING(charge)

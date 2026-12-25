@@ -21,6 +21,6 @@ Run the migration tests with Node 24 and the Python environment that has
 FAUSTSHOP_PYTHON=/path/to/venv/bin/python node --test cloudflare/*.test.mjs
 ```
 
-The Flask web storefront and the legacy Telegram broadcast and inventory alert flows
-remain in the Python version. They are outside the deployed Worker. The Worker retains
-Telegram checkout, VIP approval, purchase history, catalog and key management.
+The web storefront is available at `/shop`, with a one-time login code from Telegram.
+The Worker also handles Telegram checkout, VIP approval, purchase history, catalog
+and key management, stock alerts and queued broadcasts.
