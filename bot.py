@@ -958,6 +958,8 @@ if __name__ == "__main__":
         menu = {"type": "commands"}
         api("setChatMenuButton", menu_button=menu)
         if admin:
+            api("setMyCommands", scope={"type": "chat", "chat_id": admin},
+                commands=commands + [{"command": "admin", "description": "Админ-панель"}])
             api("setChatMenuButton", chat_id=admin, menu_button=menu)
             print("Меню Telegram", api("getChatMenuButton", chat_id=admin)["type"], flush=True)
         print("Команды Telegram обновлены", flush=True)
