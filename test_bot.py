@@ -131,7 +131,13 @@ class Shop(unittest.TestCase):
         run(2,"pay:7:1:295:1",True)
         self.pay(db, api, 295)
         run(1,"remove:7",True)
-        run(1,"WEEK1\nWEEK2")
+        pick = api.call_args.kwargs["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        run(1,pick,True)
+        confirm = api.call_args.kwargs["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        self.assertEqual(bot.available(db,7),1)
+        run(2,confirm,True)
+        self.assertEqual(bot.available(db,7),1)
+        run(1,confirm,True)
         self.assertEqual(bot.available(db,7),0)
 
         run(1,"remove:7",True)

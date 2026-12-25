@@ -1,5 +1,6 @@
 from functools import partial
 import secrets
+from hashlib import sha256
 import management as mg
 import re
 from decimal import Decimal
@@ -370,7 +371,7 @@ def panel(db, admin, cmd, message, callback, show):
     if cmd in ("/start", DIRECTION) or cmd.startswith("/"):
         state("")
         return False
-    if callback and cmd.startswith(("manage:", "add:", "remove:", "price:")):
+    if callback and cmd.startswith(("manage:", "add:", "remove:", "pickkey:", "delkey:", "price:")):
         action, value, *page = cmd.split(":")
         if not value.isdigit() or not mg.variant(db,value):
             return show(admin, "Неверный срок.", back)
@@ -384,24 +385,47 @@ def panel(db, admin, cmd, message, callback, show):
                          button("Название и срок",f"m:edit:{days}"),
                          button("Скрыть товар" if mg.variant(db,days)["visible"] else "Показать товар",f"m:hide:{days}"),
                          button("← Категория",f"m:cat:{mg.variant(db,days)['category']}")] + back)
-        if action == "remove":
-            state(f"remove:{days}")
-            offset = int(page[0]) if page and re.fullmatch(r"[0-9]{1,10}", page[0]) else 0
+        if action in ("remove", "pickkey", "delkey"):
+            state("")
+            result = ""
+            if action != "remove":
+                if len(page) != 2 or not re.fullmatch(r"[0-9]{1,18}", page[0]):
+                    return show(admin, "Выбор устарел.", [button("К списку", f"remove:{days}")])
+                key = db.execute(
+                    "SELECT code FROM stock WHERE rowid=? AND days=? AND request IS NULL",
+                    (page[0], days),
+                ).fetchone()
+                if key and sha256(key["code"].encode()).hexdigest()[:16] == page[1]:
+                    if action == "pickkey":
+                        return show(admin, f"Удалить этот ключ?\n\n{key['code']}", [
+                            button("Подтвердить удаление", f"delkey:{days}:{page[0]}:{page[1]}", "danger"),
+                            button("← Отмена", f"remove:{days}"),
+                        ])
+                    with db:
+                        deleted = db.execute(
+                            "DELETE FROM stock WHERE rowid=? AND days=? AND code=? AND request IS NULL",
+                            (page[0], days, key["code"]),
+                        ).rowcount
+                    result = "Ключ удалён.\n\n" if deleted else ""
+                if not result:
+                    result = "Ключ уже недоступен.\n\n"
+            offset = int(page[0]) if action == "remove" and page and re.fullmatch(r"[0-9]{1,10}", page[0]) else 0
             keys = db.execute(
-                "SELECT code FROM stock WHERE days=? AND request IS NULL ORDER BY rowid LIMIT 4 OFFSET ?",
+                "SELECT rowid,code FROM stock WHERE days=? AND request IS NULL ORDER BY rowid LIMIT 4 OFFSET ?",
                 (days, offset),
             ).fetchall()
             rows = []
+            for key in keys[:3]:
+                code = key["code"]
+                digest = sha256(code.encode()).hexdigest()[:16]
+                label = code if len(code) <= 26 else code[:12] + "…" + code[-10:]
+                rows.append(button(label, f"pickkey:{days}:{key['rowid']}:{digest}"))
             if offset:
                 rows.append(button("← Предыдущие", f"remove:{days}:{max(0, offset-3)}"))
             if len(keys) > 3:
                 rows.append(button("Следующие →", f"remove:{days}:{offset+3}"))
-            listing = "\n".join(key["code"] for key in keys[:3])
-            text = f"{mg.title(db, days)}\n"
-            if listing:
-                text += f"\nСвободные ключи\n{listing}\n\nОтправь ключи для удаления, каждый с новой строки."
-            else:
-                text += "\nНа этой странице нет свободных ключей."
+            hint = "Выбери ключ для удаления." if keys else "На этой странице нет свободных ключей."
+            text = f"{result}{mg.title(db, days)}\n\n{hint}"
             return show(admin, text, rows + [button("← К товару", f"manage:{days}")] + back)
         state(cmd)
         if action == "add":
