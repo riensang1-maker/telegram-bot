@@ -87,11 +87,16 @@ async function handleUpdate(env, update) {
   }
   if (callback) await telegram(env,"answerCallbackQuery",{callback_query_id:callback.id});
   const command = callback?.data ?? message.text ?? "";
+  const receipt = /^(?:✔️ )?Заказ №/.test(message.text ?? "") ||
+    message.reply_markup?.inline_keyboard?.some(row=>row.some(key=>key.copy_text));
+  const reply = (text,rows) => callback && !receipt
+    ? updateCard(env,message,buyer,text,rows)
+    : show(env,buyer,text,rows);
   if (await adminPanel(env,buyer,command,message,callback)) return;
   if (command.startsWith("/start")) {
     const text = "🛍 Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.";
     const rows = [[button("🖥 Каталог","/catalog")],[button("🥺 Профиль","/profile")]];
-    if (env.BANNER_BASE64) {
+    if (env.BANNER_BASE64 && (!callback || (!message.photo && !receipt))) {
       const form=new FormData();
       form.set("chat_id",String(buyer));
       form.set("caption",text);
@@ -99,7 +104,7 @@ async function handleUpdate(env, update) {
       form.set("photo",new Blob([Uint8Array.fromBase64(env.BANNER_BASE64)],{type:"image/jpeg"}),"banner.jpg");
       try { return await telegram(env,"sendPhoto",form); } catch { /* keep menu accessible */ }
     }
-    return show(env,buyer,text,rows);
+    return reply(text,rows);
   }
   if (command === "/profile") {
     const rows = [[button("Мои покупки","/orders")],[button("Помощь","/paysupport")],[menu]];
@@ -110,19 +115,19 @@ async function handleUpdate(env, update) {
       AND p.file='vip:phantom' AND coalesce(i.vip,1)=1 LIMIT 1`).bind(buyer).first();
     const user = callback?.from ?? message.from;
     const name = [user.first_name,user.last_name].filter(Boolean).join(" ").replace(/[\r\n]/g," ") || "Покупатель";
-    return show(env,buyer,`🥺 FaustShop · Профиль\n\nИмя · ${name}\nTelegram ID · ${buyer}\nVIP · ${vip?"есть доступ":"нет доступа"}`,rows);
+    return reply(`🥺 FaustShop · Профиль\n\nИмя · ${name}\nTelegram ID · ${buyer}\nVIP · ${vip?"есть доступ":"нет доступа"}`,rows);
   }
   if (command === "/login") {
     if (await env.DB.prepare("SELECT 1 FROM blocked WHERE uid=?").bind(buyer).first()) {
-      return show(env,buyer,"Вход в магазин недоступен.",[[menu]]);
+      return reply("Вход в магазин недоступен.",[[menu]]);
     }
     const code=crypto.randomUUID().replaceAll("-","");
     await env.DB.prepare("REPLACE INTO web_login(code,buyer,expires) VALUES(?,?,?)").bind(code,buyer,clock()+300).run();
-    return show(env,buyer,`Код входа действует 5 минут.\n\n${code}`,[
+    return reply(`Код входа действует 5 минут.\n\n${code}`,[
       [{text:"Открыть магазин",url:"https://faustshop.yisang.workers.dev/shop"}],
     ]);
   }
-  if (command === "/paysupport") return show(env,buyer,`☺️ Помощь\n\nПоддержка ${env.SUPPORT ?? ""}`,[[menu]]);
+  if (command === "/paysupport") return reply(`☺️ Помощь\n\nПоддержка ${env.SUPPORT ?? ""}`,[[menu]]);
   const pending = () => env.DB.prepare(`SELECT i.*,w.provider,w.external,w.link FROM web_orders w
     JOIN invoices i USING(id) WHERE w.state='pending' AND i.buyer=? ORDER BY i.id DESC LIMIT 1`).bind(buyer).first();
   const showPending = (row, returnTo, edit=false) => {
@@ -131,14 +136,14 @@ async function handleUpdate(env, update) {
       [{text:"Оплатить",url:row.link}],[button("Проверить оплату",`check:${row.id}`)],
       [button("Отменить счёт",`confirm:${row.id}`)],[returnTo ?? button("← Мои покупки","/orders")],
     ];
-    return edit ? updateCard(env,message,buyer,text,rows) : show(env,buyer,text,rows);
+    return edit ? updateCard(env,message,buyer,text,rows) : reply(text,rows);
   };
   if (command === "/orders") {
     const {results} = await env.DB.prepare(`SELECT s.rowid AS number,v.name,v.term FROM sales s
       JOIN invoices i ON i.charge=s.charge LEFT JOIN variants v ON v.id=i.days
       WHERE s.buyer=? AND s.refunded=0 ORDER BY s.rowid DESC LIMIT 30`).bind(buyer).all();
     const open = await pending();
-    return show(env,buyer,"🛍 Мои покупки",[
+    return reply("🛍 Мои покупки",[
       ...(open ? [[button("Открыть текущий счёт","pending")]] : []),
       ...results.map(r=>[button(`№${r.number} · ${r.name ?? ""} ${r.term ?? ""}`,`order:${r.number}`)]),[menu],
     ]);
@@ -146,51 +151,51 @@ async function handleUpdate(env, update) {
   if (command === "pending") {
     const row=await pending();
     if (row) return showPending(row,undefined,Boolean(callback));
-    return show(env,buyer,"Активного счёта нет.",[[button("Мои покупки","/orders")]]);
+    return reply("Активного счёта нет.",[[button("Мои покупки","/orders")]]);
   }
   const paymentAction=/^(check|confirm|cancel):(\d{1,15})$/.exec(command);
   if (paymentAction && callback) {
     const row=await pending();
     if (!row || row.id!==Number(paymentAction[2])) {
-      return show(env,buyer,"Счёт закрыт. Проверь «Мои покупки».",[[button("Мои покупки","/orders")]]);
+      return reply("Счёт закрыт. Проверь «Мои покупки».",[[button("Мои покупки","/orders")]]);
     }
     if (paymentAction[1]==="confirm") {
-      return show(env,buyer,"Отменить счёт? Если уже оплатил, сначала проверь статус.",[
+      return reply("Отменить счёт? Если уже оплатил, сначала проверь статус.",[
         [button("Да, отменить",`cancel:${row.id}`)],[button("← К счёту","pending")],
       ]);
     }
     if (paymentAction[1]==="cancel") {
       const cancelled=await cancelCryptoInvoice(env,shop,row);
-      return show(env,buyer,cancelled?"Счёт отменён.":"Отмена не подтверждена. Проверь состояние счёта.",
+      return reply(cancelled?"Счёт отменён.":"Отмена не подтверждена. Проверь состояние счёта.",
         [[button("Мои покупки","/orders")]]);
     }
     const settled=await reconcileCrypto(env,shop,row);
     if (settled) return deliverInvoice(env,settled.id,buyer);
-    return show(env,buyer,"Оплата пока не подтверждена.",[[button("← К счёту","pending")]]);
+    return reply("Оплата пока не подтверждена.",[[button("← К счёту","pending")]]);
   }
   let match = /^order:(\d{1,15})$/.exec(command);
   if (match) {
     const order = await env.DB.prepare(`SELECT i.id FROM invoices i JOIN sales s ON i.charge=s.charge
       WHERE s.rowid=? AND s.buyer=? AND s.refunded=0`).bind(Number(match[1]),buyer).first();
     if (order && await deliverInvoice(env,order.id,buyer,{resend:true})) return;
-    return show(env,buyer,"Покупка недоступна. Проверьте /orders или напишите в /paysupport.",[[menu]]);
+    return reply("Покупка недоступна. Проверьте /orders или напишите в /paysupport.",[[menu]]);
   }
   const watch = /^(watch|unwatch):(\d{1,15})$/.exec(command);
   if (watch && callback) {
     const variant=Number(watch[2]);
     if (watch[1]==="unwatch") {
       await env.DB.prepare("DELETE FROM watchers WHERE buyer=? AND days=?").bind(buyer,variant).run();
-      return show(env,buyer,"Уведомление отключено.",[[menu]]);
+      return reply("Уведомление отключено.",[[menu]]);
     }
     const inserted=await env.DB.prepare(`INSERT OR IGNORE INTO watchers
       SELECT ?,id FROM catalog WHERE id=? AND NOT EXISTS (SELECT 1 FROM blocked WHERE uid=?)`)
       .bind(buyer,variant,buyer).run();
-    return show(env,buyer,inserted.meta.changes?"Сообщу о поступлении ключей.":"Уведомление уже включено или товар недоступен.",
+    return reply(inserted.meta.changes?"Сообщу о поступлении ключей.":"Уведомление уже включено или товар недоступен.",
       [[button("Отключить уведомление",`unwatch:${variant}`)],[menu]]);
   }
   if (command === "/catalog") {
     const {results} = await env.DB.prepare("SELECT id,title FROM categories WHERE visible ORDER BY id").all();
-    return show(env,buyer,"🖥 FaustShop · Каталог",[
+    return reply("🖥 FaustShop · Каталог",[
       ...results.map(c=>[button(c.title,`cat:${c.id}`)]),[menu],
     ]);
   }
@@ -200,7 +205,7 @@ async function handleUpdate(env, update) {
       WHERE s.days=c.id AND (s.request IS NULL OR EXISTS(
         SELECT 1 FROM invoices i WHERE i.id=-s.request AND i.charge IS NULL))) AS remaining
       FROM catalog c WHERE c.category=? ORDER BY c.id`).bind(Number(match[1])).all();
-    return show(env,buyer,`🎮 ${results[0]?.title ?? "Каталог"}\nВыберите товар`,[
+    return reply(`🎮 ${results[0]?.title ?? "Каталог"}\nВыберите товар`,[
       ...results.map(c=>[button(`${c.name} · ${c.term} · ${c.remaining} шт.`,`item:${c.id}:1`)]),
       [button("← Каталог","/catalog")],
     ]);
@@ -214,7 +219,7 @@ async function handleUpdate(env, update) {
         WHERE s.days=c.id AND i.charge IS NULL) AS reserved,
       EXISTS(SELECT 1 FROM vip_group WHERE id=1) AS vip
       FROM catalog c JOIN rates r ON r.days=c.id WHERE c.id=?`).bind(variant).first();
-    if (!item) return show(env,buyer,"Товар недоступен.",[[button("← Каталог","/catalog")]]);
+    if (!item) return reply("Товар недоступен.",[[button("← Каталог","/catalog")]]);
     if (item.available<1) {
       const open=await pending();
       const watching=await env.DB.prepare("SELECT 1 FROM watchers WHERE buyer=? AND days=?").bind(buyer,variant).first();
@@ -225,7 +230,7 @@ async function handleUpdate(env, update) {
       ];
       const status=item.reserved ? `Остаток · ${item.reserved} шт.\nВсе ключи зарезервированы до оплаты или закрытия счёта.` : "🔴 Ключи закончились.";
       const text=`💎 ${item.name} · ${item.term}\n${status}`;
-      return callback?updateCard(env,message,buyer,text,rows):show(env,buyer,text,rows);
+      return callback?updateCard(env,message,buyer,text,rows):reply(text,rows);
     }
     const qty = Math.max(1,Math.min(Number(match[2]),10,item.available));
     const rows = [[button("−",`item:${variant}:${qty-1}`),button(`${qty} шт.`,command),button("+",`item:${variant}:${qty+1}`)]];
@@ -255,17 +260,7 @@ async function handleUpdate(env, update) {
     const text=hasStars || hasCrypto
       ? `💎 ${item.name} · ${item.term}\n🎮 ${item.title}\n\n💵 За ключ · ${cost(1)}\n🟢 В наличии · ${item.available+item.reserved} шт.\n\n📊 Итого · ${cost(qty)}\n${detail}\n\nВыберите способ оплаты ниже 👇`
       : "Не удалось открыть оплату. Обнови карточку товара.";
-    if (callback && message.message_id) {
-      try {
-        return await telegram(env,message.photo?"editMessageCaption":"editMessageText",{
-          chat_id:buyer,message_id:message.message_id,reply_markup:inline(rows),
-          ...(message.photo ? {caption:text,caption_entities:starEntities(text)} : {text,entities:starEntities(text)}),
-        });
-      } catch {
-        if (/^item:/.test(message.reply_markup?.inline_keyboard?.[0]?.[1]?.callback_data ?? "")) return;
-      }
-    }
-    return show(env,buyer,text,rows);
+    return reply(text,rows);
   }
   match = /^buy:(Stars|CryptoBot|xRocket):(\d{1,15}):(\d{1,2})$/.exec(command);
   if (match && callback) {
@@ -275,7 +270,7 @@ async function handleUpdate(env, update) {
     if (!invoice) {
       const open = provider && await pending();
       if (open) return showPending(open,button("← К товару",`item:${variant}:${quantity}`),true);
-      return show(env,buyer,"Счёт недоступен. Обнови карточку товара.",[[menu]]);
+      return reply("Счёт недоступен. Обнови карточку товара.",[[menu]]);
     }
     let link;
     if (!provider) {
@@ -289,7 +284,7 @@ async function handleUpdate(env, update) {
         link = external.link;
       } catch {
         await shop.releaseUnsubmittedInvoice(invoice.id);
-        return show(env,buyer,"Не удалось открыть счёт. Попробуйте снова.",[[menu]]);
+        return reply("Не удалось открыть счёт. Попробуйте снова.",[[menu]]);
       }
     }
     const back=button("← К товару",`item:${variant}:${quantity}`);
