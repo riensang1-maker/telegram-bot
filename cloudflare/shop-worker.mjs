@@ -208,14 +208,24 @@ async function handleUpdate(env, update) {
   match = /^item:(\d{1,15}):(\d{1,2})$/.exec(command);
   if (match) {
     const variant = Number(match[1]);
-    const item = await env.DB.prepare(`SELECT c.*,r.cents,(SELECT count(*) FROM stock
-      WHERE request IS NULL AND days=c.id) AS available
+    const item = await env.DB.prepare(`SELECT c.*,r.cents,
+      (SELECT count(*) FROM stock WHERE request IS NULL AND days=c.id) AS available,
+      (SELECT count(*) FROM stock s JOIN invoices i ON i.id=-s.request
+        WHERE s.days=c.id AND i.charge IS NULL) AS reserved,
+      EXISTS(SELECT 1 FROM vip_group WHERE id=1) AS vip
       FROM catalog c JOIN rates r ON r.days=c.id WHERE c.id=?`).bind(variant).first();
-    if (!item || item.available<1) {
-      return show(env,buyer,"Свободных ключей сейчас нет.",[
-        ...(item?[[button("Сообщить о поступлении",`watch:${variant}`)]]:[]),
-        [button("← Каталог","/catalog")],
-      ]);
+    if (!item) return show(env,buyer,"Товар недоступен.",[[button("← Каталог","/catalog")]]);
+    if (item.available<1) {
+      const open=await pending();
+      const watching=await env.DB.prepare("SELECT 1 FROM watchers WHERE buyer=? AND days=?").bind(buyer,variant).first();
+      const rows=[
+        ...(open?.days===variant ? [[button("Открыть мой счёт","pending")]] : []),
+        [watching?button("Отключить уведомление",`unwatch:${variant}`):button("Сообщить о поступлении",`watch:${variant}`)],
+        [button("Обновить",`item:${variant}:1`)],[button("← Назад",`cat:${item.category}`)],
+      ];
+      const status=item.reserved ? `Остаток · ${item.reserved} шт.\nВсе ключи зарезервированы до оплаты или закрытия счёта.` : "🔴 Ключи закончились.";
+      const text=`💎 ${item.name} · ${item.term}\n${status}`;
+      return callback?updateCard(env,message,buyer,text,rows):show(env,buyer,text,rows);
     }
     const qty = Math.max(1,Math.min(Number(match[2]),10,item.available));
     const rows = [[button("−",`item:${variant}:${qty-1}`),button(`${qty} шт.`,command),button("+",`item:${variant}:${qty+1}`)]];
@@ -235,8 +245,16 @@ async function handleUpdate(env, update) {
       }
     }
     rows.push([button("← Назад",`cat:${item.category}`)]);
-    const stars = Math.max(1,Math.floor((item.cents*55+35)/70))*qty;
-    const text=`💎 ${item.name} · ${item.term}\n🎮 ${item.title}\n\n🟢 Свободно · ${item.available} шт.\n📊 Итого · ${stars} ⭐ или ${(item.cents*qty/100).toFixed(2)} USDT`;
+    const stars = Math.max(1,Math.floor((item.cents*55+35)/70));
+    const paymentKeys=rows.flat();
+    const hasStars=paymentKeys.some(key=>key.text==="Telegram Stars");
+    const hasCrypto=paymentKeys.some(key=>["CryptoBot","xRocket"].includes(key.text));
+    const cost=count=>[...(hasStars?[`${stars*count} ⭐`]:[]),
+      ...(hasCrypto?[`${(item.cents*count/100).toFixed(2)} USDT`]:[])].join(" или ");
+    const detail=item.vip?"Ключи и VIP-группа":"Только ключи, без VIP-группы";
+    const text=hasStars || hasCrypto
+      ? `💎 ${item.name} · ${item.term}\n🎮 ${item.title}\n\n💵 За ключ · ${cost(1)}\n🟢 В наличии · ${item.available+item.reserved} шт.\n\n📊 Итого · ${cost(qty)}\n${detail}\n\nВыберите способ оплаты ниже 👇`
+      : "Не удалось открыть оплату. Обнови карточку товара.";
     if (callback && message.message_id) {
       try {
         return await telegram(env,message.photo?"editMessageCaption":"editMessageText",{
