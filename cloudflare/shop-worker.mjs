@@ -228,6 +228,18 @@ async function handleUpdate(env, update) {
       EXISTS(SELECT 1 FROM vip_group WHERE id=1) AS vip
       FROM catalog c JOIN rates r ON r.days=c.id WHERE c.id=?`).bind(variant).first();
     if (!item) return reply("Товар недоступен.",[[button("← Каталог","/catalog")]]);
+    const review=env.PRODUCT_REVIEW_FILE_ID;
+    const showProduct=async (text,rows)=>{
+      if (review && [1,7].includes(variant) && message.video?.file_id!==review) {
+        try {
+          return await telegram(env,"sendVideo",{chat_id:buyer,video:review,caption:text,
+            supports_streaming:true,reply_markup:inline(rows)});
+        } catch {
+          // Preserve the product card if Telegram cannot send the review.
+        }
+      }
+      return reply(text,rows);
+    };
     if (item.available<1) {
       const open=await pending();
       const watching=await env.DB.prepare("SELECT 1 FROM watchers WHERE buyer=? AND days=?").bind(buyer,variant).first();
@@ -238,7 +250,7 @@ async function handleUpdate(env, update) {
       ];
       const status=item.reserved ? `Остаток · ${item.reserved} шт.\nВсе ключи зарезервированы до оплаты или закрытия счёта.` : "🔴 Ключи закончились.";
       const text=`💎 ${item.name} · ${item.term}\n${status}`;
-      return callback?updateCard(env,message,buyer,text,rows):reply(text,rows);
+      return showProduct(text,rows);
     }
     const qty = Math.max(1,Math.min(Number(match[2]),10,item.available));
     const rows = [[button("−",`item:${variant}:${qty-1}`),button(`${qty} шт.`,command),button("+",`item:${variant}:${qty+1}`)]];
@@ -268,7 +280,7 @@ async function handleUpdate(env, update) {
     const text=hasStars || hasCrypto
       ? `💎 ${item.name} · ${item.term}\n🎮 ${item.title}\n\n💵 За ключ · ${cost(1)}\n🟢 В наличии · ${item.available+item.reserved} шт.\n\n📊 Итого · ${cost(qty)}\n${detail}\n\nВыберите способ оплаты ниже 👇`
       : "Не удалось открыть оплату. Обнови карточку товара.";
-    return reply(text,rows);
+    return showProduct(text,rows);
   }
   match = /^buy:(Stars|CryptoBot|xRocket):(\d{1,15}):(\d{1,2})$/.exec(command);
   if (match && callback) {
