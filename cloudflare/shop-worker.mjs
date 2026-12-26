@@ -90,14 +90,16 @@ async function handleUpdate(env, update) {
   const command = callback?.data ?? message.text ?? "";
   const receipt = /^(?:✔️ )?Заказ №/.test(message.text ?? "") ||
     message.reply_markup?.inline_keyboard?.some(row=>row.some(key=>key.copy_text));
-  const reply = (text,rows) => callback && !receipt
+  const reviewMedia = Boolean(env.PRODUCT_REVIEW_FILE_ID && message.video?.file_id === env.PRODUCT_REVIEW_FILE_ID);
+  const canReuseReview = /^(item:|buy:|check:|confirm:|cancel:|watch:|unwatch:|pending$)/.test(command);
+  const reply = (text,rows) => callback && !receipt && (!reviewMedia || canReuseReview)
     ? updateCard(env,message,buyer,text,rows)
     : show(env,buyer,text,rows);
   if (await adminPanel(env,buyer,command,message,callback)) return;
   if (command.startsWith("/start")) {
     const text = "🛍 Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.";
     const rows = [[button("🖥 Каталог","/catalog")],[button("🥺 Профиль","/profile")]];
-    const openWithMedia=!callback || (!message.photo && !message.video && !message.animation && !receipt);
+    const openWithMedia=!callback || reviewMedia || (!message.photo && !message.video && !message.animation && !receipt);
     if (env.BANNER_VIDEO_FILE_ID && openWithMedia) {
       try {
         return await telegram(env,"sendVideo",{chat_id:buyer,video:env.BANNER_VIDEO_FILE_ID,
