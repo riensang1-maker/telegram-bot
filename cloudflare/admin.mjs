@@ -38,7 +38,7 @@ export async function adminPanel(env, owner, command, message, callback) {
       FROM variants v JOIN rates r ON r.days=v.id WHERE v.id IN (1,7) ORDER BY v.id`).all();
     return reply("⚙️ FaustShop · Управление\nВыбери срок для управления ключами и ценой.",[
       ...results.map(v=>btn(`${v.term} · ${Math.max(1,Math.floor((v.cents*55+35)/70))} ⭐ · ${v.free} шт.`,`admin:item:${v.id}`)),
-      btn("Категории и товары","admin:cats"),btn("Все заказы","admin:orders:0"),
+      btn("🔑 Создать ключ","mint:1"),btn("Категории и товары","admin:cats"),btn("Все заказы","admin:orders:0"),
       btn("Чёрный список","admin:blocked"),btn("Статистика","admin:stats:1"),btn("Переслать клиентам","admin:broadcast"),btn("← Главное меню","/start"),
     ]);
   }

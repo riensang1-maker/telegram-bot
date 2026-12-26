@@ -1,6 +1,8 @@
 import { telegram } from "./fulfillment.mjs";
 import { callProvider } from "./providers.mjs";
-import shop from "./shop-worker.mjs";
+import worker from "./shop-worker.mjs";
+import { withKeys } from "./keys.mjs";
+const shop = withKeys(worker);
 import banner from "./.banner-data.mjs";
 export default {async fetch(request, env){
  const path=new URL(request.url).pathname;

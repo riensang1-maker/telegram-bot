@@ -24,3 +24,11 @@ FAUSTSHOP_PYTHON=/path/to/venv/bin/python node --test cloudflare/*.test.mjs
 The web storefront is available at `/shop`, with a one-time login code from Telegram.
 The Worker also handles Telegram checkout, VIP approval, purchase history, catalog
 and key management, stock alerts and queued broadcasts.
+
+## Бесплатные ключи Faust
+
+«🔑 Мои ключи» есть в главном меню и в профиле. Там пользователь создаёт себе бесплатный ключ Faust `FT_XXXX-XXXX`: 1 день с первого входа, 1 устройство, HWID. Он видит срок и HWID и сбрасывает привязку раз в 24 часа. Новый ключ можно создать, когда прежний истёк. Владелец создаёт ключи кнопкой «🔑 Создать ключ» в админке. Платные товары и склад это не затрагивает.
+
+Ключи выдаёт сервер лицензий (`yisang`) через service binding `LICENSES` (service `yisang`, entrypoint `Shop`). Таблицы `faust_keys` и `key_resets` описаны в `schema.sql`. Логика в `keys.mjs` (`withKeys`): она обрабатывает только те обновления, которые магазин уже принял и отметил обработанными.
+
+При деплое через API-коннектор к задеплоенному бандлу применяется `patch-bundle.js` (три кнопки), а `keys.mjs`, `fulfillment.mjs` и `emoji.mjs` кладутся рядом отдельными модулями. Тесты: `FAUSTSHOP_PYTHON=... node --test cloudflare/keys.test.mjs`. С `KEYS_APP=<entry.mjs>` тот же тест проверяет собранную композицию.

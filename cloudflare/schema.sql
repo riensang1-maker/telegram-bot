@@ -24,3 +24,13 @@ CREATE TABLE IF NOT EXISTS browser_sessions (
   buyer INTEGER NOT NULL,
   expires INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS faust_keys (
+  code TEXT PRIMARY KEY,
+  owner INTEGER NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS faust_keys_owner ON faust_keys(owner, created);
+CREATE TABLE IF NOT EXISTS key_resets (
+  code TEXT PRIMARY KEY,
+  at INTEGER NOT NULL
+);
