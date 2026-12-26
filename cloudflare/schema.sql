@@ -30,6 +30,10 @@ CREATE TABLE IF NOT EXISTS faust_keys (
   created INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS faust_keys_owner ON faust_keys(owner, created);
+CREATE TABLE IF NOT EXISTS bot_icons (
+  name TEXT PRIMARY KEY,
+  id TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS key_resets (
   code TEXT PRIMARY KEY,
   at INTEGER NOT NULL

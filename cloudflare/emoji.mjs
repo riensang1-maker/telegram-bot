@@ -30,7 +30,9 @@ export function decorateKeyboard(markup) {
 
 export function premiumEntities(text, existing=[]) {
   const spans=existing.filter(entity=>entity.type!=="custom_emoji");
-  for (const match of text.matchAll(/⭐|🖥|🥺|✔️|❌|☺️|🛍|🎮|💵|🟢|🔒|💎|📣|⚙️|💬|🔄|📊|🔴|🏠/gu)) {
+  // Every glyph in icons, including ones added at run time (the owner's 🔑).
+  const glyphs=new RegExp(Object.keys(icons).sort((a,b)=>b.length-a.length).map(glyph=>glyph.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("|"),"gu");
+  for (const match of text.matchAll(glyphs)) {
     if (match[0]!=="⭐" && match.index>0 && text[match.index-1]!=="\n") continue;
     if (spans.some(e=>["code","pre"].includes(e.type) && match.index>=e.offset && match.index<e.offset+e.length)) continue;
     spans.push({type:"custom_emoji",offset:match.index,length:match[0].length,custom_emoji_id:icons[match[0]]});

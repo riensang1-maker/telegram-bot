@@ -54,21 +54,25 @@ function licenses() {
 function bot(t, db, extra = {}) {
   const calls = [];
   t.mock.method(globalThis,"fetch",async (url,options)=>{
-    calls.push({method:new URL(url).pathname.split("/").at(-1),body:options.body instanceof FormData ? Object.fromEntries(options.body) : JSON.parse(options.body)});
+    const method=new URL(url).pathname.split("/").at(-1);
+    calls.push({method,body:options.body instanceof FormData ? Object.fromEntries(options.body) : JSON.parse(options.body)});
+    if (method==="getStickerSet") return Response.json({ok:true,result:{name:"NewsEmoji",sticker_type:"custom_emoji",
+      stickers:[{emoji:"📰",custom_emoji_id:"5000000000000000111"},{emoji:"🔑",custom_emoji_id:"5000000000000000222"}]}});
     return Response.json({ok:true,result:{message_id:1}});
   });
   const env = {DB:db,ADMIN_ID:"100",BOT_TOKEN:"fixture",WEBHOOK_SECRET:"test",...extra};
   let update = 0;
-  const press = (user,data,callback=true) => worker.fetch(new Request("https://shop.test/telegram",{method:"POST",
+  // on: the message the pressed button belongs to (default: a plain text card).
+  const press = (user,data,callback=true,entities,on={text:"x"}) => worker.fetch(new Request("https://shop.test/telegram",{method:"POST",
     headers:{"X-Telegram-Bot-Api-Secret-Token":"test"},body:JSON.stringify({update_id:++update,...(callback
-      ? {callback_query:{id:String(update),from:{id:user},data,message:{chat:{id:user,type:"private"},message_id:1,text:"x"}}}
-      : {message:{chat:{id:user,type:"private"},from:{id:user},message_id:1,text:data}})})}),env);
-  const last = () => calls.filter(c=>["sendMessage","editMessageText"].includes(c.method)).at(-1).body;
+      ? {callback_query:{id:String(update),from:{id:user},data,message:{chat:{id:user,type:"private"},message_id:1,...on}}}
+      : {message:{chat:{id:user,type:"private"},from:{id:user},message_id:1,text:data,...(entities?{entities}:{})}})})}),env);
+  const last = () => calls.filter(c=>["sendMessage","editMessageText","editMessageCaption"].includes(c.method)).at(-1).body;
   return {calls, press, last, env};
 }
 const markup = body => typeof body.reply_markup === "string" ? JSON.parse(body.reply_markup) : body.reply_markup;
 
-test("anyone creates one free Faust key: 1 day, 1 device; monospace and copyable", async t => {
+test("Мои ключи is one window: the current key, or create once it expired; monospace, tap to copy", async t => {
   const {db, sql} = fixture(t);
   const LICENSES = licenses();
   const {press, last, calls} = bot(t, db, {LICENSES});
@@ -77,27 +81,34 @@ test("anyone creates one free Faust key: 1 day, 1 device; monospace and copyable
   await press(11,"/profile");
   assert.ok(last().reply_markup.inline_keyboard.flat().some(k=>k.callback_data==="/keys"));
   await press(11,"/keys");
-  assert.match(last().text, /Ключей пока нет/);
+  assert.match(last().text, /Действующего ключа нет/);
+  assert.deepEqual(last().reply_markup.inline_keyboard.flat().map(k=>k.callback_data), ["newkey","/start"]);
   await press(11,"newkey");
   const [code] = LICENSES.keys.keys();
   assert.deepEqual([LICENSES.keys.get(code).days,LICENSES.keys.get(code).devices,LICENSES.keys.get(code).label],[1,1,"Faust free · tg 11"]);
   const card = last();
   const span = card.entities.find(e=>e.type==="code");
   assert.equal(card.text.slice(span.offset,span.offset+span.length), code);
+  assert.match(card.text, /Ключ создан/);
   assert.match(card.text, /Не активирован · срок 1 д\./);
   assert.match(card.text, /HWID · не привязан \(0\/1\)/);
-  assert.equal(card.reply_markup.inline_keyboard[0][0].copy_text.text, code);
-  // a second key only once the first one has expired
+  assert.ok(!card.reply_markup.inline_keyboard.flat().some(k=>k.copy_text||k.callback_data==="newkey"));
+  await press(11,"/keys");
+  assert.ok(last().text.includes(code) && !/Ключ создан/.test(last().text)); // straight to the key, no list
+  // a second key only once the first one has expired; the expired one is gone from the window
   await press(11,"newkey");
   assert.match(last().text, /уже есть действующий ключ/);
   LICENSES.keys.get(code).expiresAt = Math.floor(Date.now()/1000) - 10;
+  await press(11,"/keys");
+  assert.ok(!last().text.includes(code) && /Действующего ключа нет/.test(last().text));
   await press(11,"newkey");
   assert.match(last().text, /Подожди минуту/); // created under a minute ago
   sql.exec("UPDATE faust_keys SET created=created-120");
   await press(11,"newkey");
   assert.equal(LICENSES.keys.size, 2);
+  const [, second] = LICENSES.keys.keys();
   await press(11,"/keys");
-  assert.equal(last().reply_markup.inline_keyboard.flat().filter(k=>/^key:/.test(k.callback_data)).length, 2);
+  assert.ok(last().text.includes(second));
   assert.equal(sql.prepare("SELECT count(*) AS n FROM faust_keys WHERE code LIKE 'pending:%'").get().n, 0);
   // a blocked user gets none; the paid stock is untouched
   sql.exec("INSERT INTO blocked VALUES(12)");
@@ -119,7 +130,7 @@ test("HWID: shown, reset once per day, only by the owner of the key", async t =>
   assert.match(last().text, /Активен до .* осталось/);
   assert.match(last().text, /HWID · a1b2c3d4 \(1\/1\)/);
   await press(22,`key:${id}`);
-  assert.equal(last().text, "Ключ недоступен.");
+  assert.ok(!last().text.includes(code));
   await press(22,`hwidok:${id}`);
   assert.equal(LICENSES.keys.get(code).bound.length, 1);
   await press(11,`hwid:${id}`);
@@ -141,15 +152,56 @@ test("the owner mints keys from the panel; others cannot; no license service mea
   assert.ok(last().reply_markup.inline_keyboard.flat().some(k=>k.callback_data==="mint:1"));
   await press(100,"mint:7");
   const card = last();
-  const minted = card.text.slice(card.entities[0].offset, card.entities[0].offset+card.entities[0].length);
+  const span = card.entities.find(e=>e.type==="code");
+  const minted = card.text.slice(span.offset, span.offset+span.length);
   assert.equal(LICENSES.keys.get(minted).days, 7);
-  assert.equal(calls.at(-1).method, "sendMessage");
+  assert.equal(calls.at(-1).method, "editMessageText"); // the panel turns into the key
+  await press(100,"mint:1",true,undefined,{text:card.text,reply_markup:card.reply_markup});
+  assert.equal(calls.at(-1).method, "sendMessage"); // "Ещё …" keeps the issued key in the chat
   await press(11,"mint:1");
-  assert.equal(LICENSES.keys.size, 1);
+  assert.equal(LICENSES.keys.size, 2); // 7 days + "Ещё на 1 день"; nothing for a non-owner
   const {db:other} = fixture(t);
   const offline = bot(t, other);
   await offline.press(11,"newkey");
   assert.match(offline.last().text, /временно недоступна/);
+});
+
+test("Мои ключи buttons: primary, premium 🔑 from the NewsEmoji pack; the owner can change it", async t => {
+  const {db, sql} = fixture(t);
+  const {press, calls} = bot(t, db, {LICENSES:licenses()});
+  const keysButton = async () => {
+    await press(11,"/start",false);
+    const start = calls.filter(c=>c.body.reply_markup).at(-1);
+    return markup(start.body).inline_keyboard.flat().find(k=>k.callback_data==="/keys");
+  };
+  let key = await keysButton();
+  assert.deepEqual([key.text,key.icon_custom_emoji_id,key.style], ["Мои ключи","5000000000000000222","primary"]);
+  await keysButton();
+  assert.equal(calls.filter(c=>c.method==="getStickerSet"&&c.body.name==="NewsEmoji").length, 1); // the pack is asked once
+  await press(11,"/keyicon",false,[{type:"custom_emoji",offset:9,length:2,custom_emoji_id:"5000000000000000999"}]);
+  assert.equal(sql.prepare("SELECT id FROM bot_icons WHERE name='keys'").get().id, "5000000000000000222"); // only the owner
+  await press(100,"/keyicon 🔑",false,[{type:"custom_emoji",offset:9,length:2,custom_emoji_id:"5000000000000000333"}]);
+  assert.equal((await keysButton()).icon_custom_emoji_id, "5000000000000000333");
+  await press(11,"/keys");
+  const create = calls.filter(c=>c.body.reply_markup).at(-1).body.reply_markup.inline_keyboard.flat().find(k=>k.callback_data==="newkey");
+  assert.deepEqual([create.text,create.icon_custom_emoji_id,create.style], ["Создать ключ","5000000000000000333","primary"]);
+  await press(100,"https://t.me/addemoji/NewsEmoji",false);
+  assert.equal((await keysButton()).icon_custom_emoji_id, "5000000000000000222");
+});
+
+test("button presses edit the card in place, the /start banner's caption too; receipts are kept", async t => {
+  const {db} = fixture(t);
+  const {press, calls} = bot(t, db, {LICENSES:licenses()});
+  await press(11,"/keys",true,undefined,{video:{file_id:"banner"},caption:"Добро пожаловать"});
+  assert.equal(calls.at(-1).method, "editMessageCaption");
+  assert.match(calls.at(-1).body.caption, /Действующего ключа нет/);
+  await press(11,"newkey",true,undefined,{video:{file_id:"banner"},caption:"x"});
+  const card = calls.at(-1);
+  assert.equal(card.method, "editMessageCaption");
+  assert.ok(card.body.caption_entities.some(e=>e.type==="code"));
+  await press(11,"/keys",true,undefined,{text:"✔️ Заказ №5\n\nКЛЮЧ"});
+  assert.equal(calls.at(-1).method, "sendMessage");
+  assert.ok(!calls.some(c=>c.method==="sendMessage"&&/Мои ключи/.test(c.body.text ?? "")&&c!==calls.at(-1)));
 });
 
 test("key status text", () => {

@@ -1,11 +1,15 @@
-// Free Faust keys: every user creates their own key in "🔑 Мои ключи" (1 day from the first login, 1 device, HWID-bound),
-// sees its term and HWID, and resets the HWID once per RESET_COOLDOWN. The license service (Worker "yisang", entrypoint Shop,
+// Free Faust keys: "🔑 Мои ключи" is one window with the user's key (1 day from the first login, 1 device, HWID-bound): its
+// term and HWID, and an HWID reset once per RESET_COOLDOWN. Once the key expires the window offers a new one. The license service (Worker "yisang", entrypoint Shop,
 // binding LICENSES) issues the keys; the shop's paid products and their stock are not involved.
 import { telegram } from "./fulfillment.mjs";
+import { icons } from "./emoji.mjs";
 
 export const RESET_COOLDOWN = 86400;
 const CREATE_SPACING = 60;
 const button = (text, callback_data) => ({text,callback_data});
+// "🔑 ..." buttons: primary like the other menu buttons; the premium icon is the one the owner picked (bot_icons, /keyicon).
+const keyButton = (text, callback_data) => ({text:`🔑 ${text}`,callback_data,style:"primary"});
+export const KEY_GLYPH = "🔑";
 const toMenu = [button("← Меню","/start")];
 
 const date = seconds => new Date(seconds*1000).toISOString().slice(0,16).replace("T"," ") + " UTC";
@@ -27,12 +31,33 @@ export function describe(info, now) {
 }
 const usable = (info, now) => info?.found && !info.revoked && (info.termDays > 0 || !info.expiresAt || info.expiresAt > now);
 
-export async function keysMenu(env, user, notice = "") {
-  const {results} = await env.DB.prepare(`SELECT rowid AS id,code FROM faust_keys WHERE owner=? AND code NOT LIKE 'pending:%'
-    ORDER BY rowid DESC LIMIT 10`).bind(user).all();
-  const text = "🔑 Мои ключи · Faust\n\nБесплатный ключ: 1 день с первого входа, 1 устройство (HWID)."
-    + (results.length ? "" : "\nКлючей пока нет.") + (notice ? `\n\n${notice}` : "");
-  return {text, rows:[...results.map(k=>[button(k.code,`key:${k.id}`)]),[button("＋ Создать ключ","newkey")],toMenu]};
+const HEAD = "🔑 Мои ключи · Faust\n\n";
+const lookup = async (env, code) => { try { return env.LICENSES ? await env.LICENSES.info(code) : null; } catch { return null; } };
+
+// One window: the user's current key, or the "create" screen once it expired or was revoked or deleted. When the license
+// service does not answer, the key stays on screen with its status unknown.
+export async function keysView(env, user, notice = "") {
+  const key = await env.DB.prepare(`SELECT rowid AS id,code FROM faust_keys WHERE owner=? AND code NOT LIKE 'pending:%'
+    ORDER BY rowid DESC LIMIT 1`).bind(user).first();
+  const now = Math.floor(Date.now()/1000);
+  const info = key ? await lookup(env,key.code) : null;
+  if (key && (!info || usable(info,now))) return keyCard(key, info, now, notice);
+  const text = HEAD + "Бесплатный ключ: 1 день с первого входа, 1 устройство (HWID).\nДействующего ключа нет — создай новый."
+    + (notice ? `\n\n${notice}` : "");
+  return {text, rows:[[keyButton("Создать ключ","newkey")],toMenu]};
+}
+
+function keyCard(key, info, now, notice) {
+  const {status, hwid} = describe(info, now);
+  const text = HEAD + key.code + `\n\n${status}` + (hwid ? `\n${hwid}` : "") + "\n\nНажми на ключ, чтобы скопировать."
+    + (notice ? `\n\n${notice}` : "");
+  // A code entity renders monospace and copies on tap. No copy_text button: the shop keeps cards that have one (receipts)
+  // and answers "← Меню" on them with a new message.
+  const entities = [{type:"code",offset:HEAD.length,length:key.code.length}];
+  const rows = [];
+  if (info?.found && !info.revoked && info.devices.length) rows.push([button("Сбросить HWID",`hwid:${key.id}`)]);
+  rows.push(toMenu);
+  return {text, entities, rows};
 }
 
 export async function createKey(env, user, now) {
@@ -58,23 +83,6 @@ export async function createKey(env, user, now) {
   }
 }
 
-export async function keyCard(env, user, id, notice = "") {
-  const key = await env.DB.prepare(`SELECT code FROM faust_keys WHERE rowid=? AND owner=? AND code NOT LIKE 'pending:%'`).bind(id,user).first();
-  if (!key) return null;
-  const now = Math.floor(Date.now()/1000);
-  let info = null;
-  try { info = env.LICENSES ? await env.LICENSES.info(key.code) : null; } catch { info = null; }
-  const {status, hwid} = describe(info, now);
-  const head = "🔑 Faust · ключ\n\n";
-  const text = head + key.code + `\n\n${status}` + (hwid ? `\n${hwid}` : "") + (notice ? `\n\n${notice}` : "");
-  // A code entity renders monospace and copies on tap.
-  const entities = [{type:"code",offset:head.length,length:key.code.length}];
-  const rows = [[{text:"Скопировать ключ",copy_text:{text:key.code}}]];
-  if (info?.found && !info.revoked && info.devices.length) rows.push([button("Сбросить HWID",`hwid:${id}`)]);
-  rows.push([button("← Мои ключи","/keys")]);
-  return {text, entities, rows};
-}
-
 export async function resetHwid(env, user, id, now) {
   const key = await env.DB.prepare(`SELECT code FROM faust_keys WHERE rowid=? AND owner=? AND code NOT LIKE 'pending:%'`).bind(id,user).first();
   if (!key || !env.LICENSES) return "Ключ недоступен.";
@@ -86,13 +94,53 @@ export async function resetHwid(env, user, id, now) {
   return "✔️ HWID сброшен. Войди с нового устройства.";
 }
 
+// A button press edits the card it came from (the caption of the /start banner too), as the shop does. Receipts and issued
+// keys (a copy button, the shop's own rule) stay in the chat: those get a new message.
 export async function sendCard(env, chat, message, callback, card) {
-  const body = {chat_id:chat,text:card.text,entities:card.entities ?? [],reply_markup:{inline_keyboard:card.rows}};
-  if (callback && message?.message_id && message.text && !message.photo && !message.video && !message.animation) {
-    try { return await telegram(env,"editMessageText",{...body,message_id:message.message_id}); }
-    catch (error) { if (/message is not modified/i.test(error.message)) return; }
+  const reply_markup = {inline_keyboard:card.rows}, entities = card.entities ?? [];
+  const kept = /^(?:✔️ )?Заказ №/.test(message?.text ?? "") || message?.reply_markup?.inline_keyboard?.some(row=>row.some(key=>key.copy_text));
+  if (callback && message?.message_id && !kept) {
+    const media = message.photo || message.video || message.animation;
+    try {
+      return await telegram(env,media?"editMessageCaption":"editMessageText",{chat_id:chat,message_id:message.message_id,reply_markup,
+        ...(media ? {caption:card.text,caption_entities:entities} : {text:card.text,entities})});
+    } catch (error) { if (/message is not modified/i.test(error.message)) return; }
   }
-  return telegram(env,"sendMessage",body);
+  return telegram(env,"sendMessage",{chat_id:chat,text:card.text,entities,reply_markup});
+}
+
+// The premium icon of "🔑" lives in D1 so the owner can change it from Telegram; every icon table (this module's and the
+// deployed shop bundle's) gets it. Re-read once a minute per isolate. First run: the key emoji of KEY_PACK, the owner's pack
+// ("" stored when it has none, so the pack is asked once).
+export const KEY_PACK = "NewsEmoji";
+const packKey = async (env, pack) => (await telegram(env,"getStickerSet",{name:pack}))?.stickers?.find(s=>/🔑|🗝/u.test(s.emoji ?? ""))?.custom_emoji_id;
+let iconCache = {db:null, at:0};
+export async function syncKeyIcon(env, tables, now = Date.now()) {
+  if (iconCache.db === env.DB && now - iconCache.at < 60000) return;
+  iconCache = {db:env.DB, at:now};
+  let id;
+  try {
+    id = (await env.DB.prepare("SELECT id FROM bot_icons WHERE name='keys'").first())?.id;
+    if (id === undefined) {
+      id = await packKey(env, KEY_PACK) ?? "";
+      await env.DB.prepare("INSERT OR IGNORE INTO bot_icons(name,id) VALUES('keys',?)").bind(id).run();
+    }
+  } catch { return; }
+  for (const table of tables) { if (/^\d{1,32}$/.test(id)) table[KEY_GLYPH] = id; else delete table[KEY_GLYPH]; }
+}
+// Owner: "/keyicon" with a custom emoji, or a t.me/addemoji/<pack> link (the pack's key emoji is taken).
+async function setKeyIcon(env, message) {
+  const custom = (message.entities ?? []).find(e=>e.type==="custom_emoji")?.custom_emoji_id;
+  let id = custom, note = "";
+  const pack = /t\.me\/addemoji\/([A-Za-z0-9_]{1,64})/.exec(message.text ?? "")?.[1];
+  if (!id && pack) {
+    id = await packKey(env, pack);
+    if (!id) note = `В паке ${pack} нет эмодзи ключа. Отправь /keyicon и нужный эмодзи из пака.`;
+  }
+  if (!id || !/^\d{1,32}$/.test(id)) return note || "Отправь /keyicon и премиум-эмодзи (или ссылку t.me/addemoji/…), чтобы поставить его на кнопки «Мои ключи».";
+  await env.DB.prepare("REPLACE INTO bot_icons(name,id) VALUES('keys',?)").bind(id).run();
+  iconCache = {db:null, at:0};
+  return "✔️ Иконка кнопок «Мои ключи» обновлена.";
 }
 
 // Runs after the shop handled (claimed, deduplicated, answered) a Telegram update; the shop ignores these commands.
@@ -104,14 +152,18 @@ export async function handleKeys(env, update) {
   if ((callback?.from ?? message.from)?.id !== user) return false;
   const command = callback?.data ?? message.text ?? "";
   const now = Math.floor(Date.now()/1000);
+  if (!callback && user === Number(env.ADMIN_ID) && (/^\/keyicon(\s|@|$)/.test(command) || /^https:\/\/t\.me\/addemoji\/\w+\s*$/.test(command))) {
+    const text = await setKeyIcon(env,message); // withKeys syncs every icon table right after
+    await sendCard(env,user,message,false,{text,rows:[[keyButton("Мои ключи","/keys")],[button("← В панель","/admin")]]});
+    return true;
+  }
   if (command === "/keys") {
-    await sendCard(env,user,message,callback,await keysMenu(env,user));
+    await sendCard(env,user,message,callback,await keysView(env,user));
     return true;
   }
   if (command === "newkey" && callback) {
     const created = await createKey(env,user,now);
-    const card = created.id ? await keyCard(env,user,created.id,"✔️ Ключ создан. Срок пойдёт с первого входа.") : null;
-    await sendCard(env,user,message,callback,card ?? await keysMenu(env,user,created.notice));
+    await sendCard(env,user,message,callback,await keysView(env,user,created.id ? "✔️ Ключ создан. Срок пойдёт с первого входа." : created.notice));
     return true;
   }
   let match = /^mint:(1|7|30)$/.exec(command);
@@ -123,8 +175,8 @@ export async function handleKeys(env, update) {
     }
     const license = await env.LICENSES.mint({days,devices:1,label:"Faust · админ"});
     const head = `🔑 Новый ключ Faust · ${days} д. · 1 устройство\n\n`;
-    // A new message per key, so earlier keys stay in the chat.
-    await sendCard(env,user,message,false,{text:head+license.key+"\n\nСрок начнётся при первом входе. HWID привяжется к первому устройству.",
+    // Opened from the panel: edits it. "Ещё …" on an issued key: a new message (the copy button keeps it), so earlier keys stay.
+    await sendCard(env,user,message,callback,{text:head+license.key+"\n\nСрок начнётся при первом входе. HWID привяжется к первому устройству.",
       entities:[{type:"code",offset:head.length,length:license.key.length}],
       rows:[[{text:"Скопировать ключ",copy_text:{text:license.key}}],[button("Ещё на 1 день","mint:1")],
         [button("Ещё на 7 дней","mint:7")],[button("← В панель","/admin")]]});
@@ -139,20 +191,22 @@ export async function handleKeys(env, update) {
     return true;
   }
   const notice = match[1] === "hwidok" ? await resetHwid(env,user,id,now) : "";
-  const card = await keyCard(env,user,id,notice);
-  await sendCard(env,user,message,callback,card ?? {text:"Ключ недоступен.",rows:[[button("← Мои ключи","/keys")]]});
+  await sendCard(env,user,message,callback,await keysView(env,user,notice));
   return true;
 }
 
-export function withKeys(app) {
+// iconTables: the deployed shop bundle's own icon table when it is a separate module (its decorateKeyboard reads that one).
+export function withKeys(app, iconTables = []) {
+  const tables = [icons, ...iconTables.filter(t=>t && t !== icons)];
   return {
     async fetch(request, env, ctx) {
       const telegramUpdate = new URL(request.url).pathname === "/telegram" && request.method === "POST";
       const update = telegramUpdate ? await request.clone().json().catch(()=>null) : null;
+      if (update) await syncKeyIcon(env, tables);
       const response = await app.fetch(request, env, ctx);
       // {"ok":true} only when the shop claimed and handled this update now: an authenticated, first delivery.
       if (update && response.status === 200 && await response.clone().text() === '{"ok":true}') {
-        try { await handleKeys(env, update); } catch (error) { console.error("Keys update failed", String(error).slice(0,200)); }
+        try { if (await handleKeys(env, update)) await syncKeyIcon(env, tables); } catch (error) { console.error("Keys update failed", String(error).slice(0,200)); }
       }
       return response;
     },

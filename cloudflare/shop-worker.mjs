@@ -98,7 +98,7 @@ async function handleUpdate(env, update) {
   if (await adminPanel(env,buyer,command,message,callback)) return;
   if (command.startsWith("/start")) {
     const text = "🛍 Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.";
-    const rows = [[button("🖥 Каталог","/catalog")],[{text:"🔑 Мои ключи",callback_data:"/keys"}],[button("🥺 Профиль","/profile")]];
+    const rows = [[button("🖥 Каталог","/catalog")],[{text:"🔑 Мои ключи",callback_data:"/keys",style:"primary"}],[button("🥺 Профиль","/profile")]];
     const openWithMedia=!callback || reviewMedia || (!message.photo && !message.video && !message.animation && !receipt);
     if (env.BANNER_VIDEO_FILE_ID && openWithMedia) {
       try {
@@ -117,7 +117,7 @@ async function handleUpdate(env, update) {
     return reply(text,rows);
   }
   if (command === "/profile") {
-    const rows = [[button("Мои покупки","/orders")],[{text:"🔑 Мои ключи",callback_data:"/keys"}],[button("Помощь","/paysupport")],[menu]];
+    const rows = [[button("Мои покупки","/orders")],[{text:"🔑 Мои ключи",callback_data:"/keys",style:"primary"}],[button("Помощь","/paysupport")],[menu]];
     if (buyer === Number(env.ADMIN_ID)) rows.splice(2,0,[button("Админ-панель","/admin")]);
     if (env.CHANNEL_URL) rows.splice(2,0,[{text:"Наш канал",url:env.CHANNEL_URL}]);
     const vip = await env.DB.prepare(`SELECT 1 FROM sales s JOIN products p ON p.id=s.product
