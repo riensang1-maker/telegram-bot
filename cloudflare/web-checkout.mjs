@@ -1,3 +1,4 @@
+import {rub,info} from "./platega.mjs";
 import { ShopOrders } from "./orders.mjs";
 import { createCryptoInvoice, reconcileCrypto } from "./providers.mjs";
 
@@ -14,7 +15,7 @@ function page(content) {
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>FaustShop</title>
 <style>
 *{box-sizing:border-box}body{font:16px system-ui;background:#111122;color:#f5f1f7;margin:auto;max-width:45rem;padding:1.5rem}small{color:#bbacca}h1{font-size:2.5rem;margin-top:.5rem}article{background:#222036;border-radius:1rem;padding:1rem;margin:0 0 1rem}input,button,a.pay{font:inherit;padding:.65rem;border-radius:.5rem;border:0;margin:.25rem .25rem .25rem 0}button,a.pay{background:#be4f81;color:#fff;text-decoration:none;display:inline-block}a{color:#f3b1d0}
-</style><h1>FaustShop</h1>${content}</html>`,{headers:{
+</style><h1>FaustShop</h1><p><a href="/privacy">Политика конфиденциальности</a> · <a href="/terms">Пользовательское соглашение</a> · <a href="https://t.me/Desertvo">Поддержка</a></p>${content}</html>`,{headers:{
     "content-type":"text/html; charset=utf-8","cache-control":"no-store",
     "content-security-policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     "referrer-policy":"no-referrer",
@@ -86,10 +87,11 @@ export async function webCheckout(request,env) {
   const signOut='<form method="post"><button name="logout" value="1">Выйти</button></form>';
   if (pending) return page(`${notice}<article>Открытый счёт · ${esc(pending.provider)} · ${(pending.amount/100).toFixed(2)} USDT
 <p><a class="pay" href="${esc(pending.link)}">Оплатить</a> <a href="/shop">Обновить статус</a></p></article>${signOut}`);
-  const items=await db.prepare(`SELECT c.*,r.cents,(SELECT count(*) FROM stock WHERE days=c.id AND request IS NULL) AS available
+  const items=await db.prepare(`SELECT c.*,r.cents,EXISTS(SELECT 1 FROM vip_group WHERE id=1) AS vip,(SELECT count(*) FROM stock WHERE days=c.id AND request IS NULL) AS available
     FROM catalog c JOIN rates r ON r.days=c.id ORDER BY c.category,c.id`).all();
   return page(notice+items.results.map(item=>`<article><small>${esc(item.title)}</small><h2>${esc(item.name)} · ${esc(item.term)}</h2>
-<p>${(item.cents/100).toFixed(2)} USDT · доступно ${item.available} шт.</p>
+<p>${(item.cents/100).toFixed(2)} USDT${rub(item.id)} · доступно ${item.available} шт.</p>
+<p>${esc(info(item))}</p>
 ${item.available? `<form method="post"><input type="hidden" name="variant" value="${item.id}">
 ${env.CRYPTO_PAY_TOKEN?'<button name="provider" value="CryptoBot">CryptoBot</button>':""}
 ${env.XROCKET_TOKEN?'<button name="provider" value="xRocket">xRocket</button>':""}</form>`:""}</article>`).join("")+signOut);

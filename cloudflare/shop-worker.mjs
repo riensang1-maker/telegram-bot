@@ -1,3 +1,5 @@
+import { documents } from "./documents.mjs";
+import { rub, quote, links, info } from "./platega.mjs";
 import { webCheckout } from "./web-checkout.mjs";
 import { adminPanel } from "./admin.mjs";
 import { ShopOrders } from "./orders.mjs";
@@ -86,6 +88,12 @@ async function handleUpdate(env, update) {
       .bind(message.refunded_payment.telegram_payment_charge_id,buyer).run();
     return;
   }
+  if (callback?.data?.startsWith("sbp:")) {
+    const [,id,n]=callback.data.split(":");
+    const payment=quote(Number(id),Number(n),buyer);
+    return telegram(env,"answerCallbackQuery",{callback_query_id:callback.id,show_alert:true,
+      text:payment ? "Оплата по СБП пока недоступна. Сумма заказа — "+payment.paymentDetails.amount+" ₽. Деньги не списаны." : "Проверьте тариф и количество. Лимит СБП — 10 000 ₽."});
+  }
   if (callback) await telegram(env,"answerCallbackQuery",{callback_query_id:callback.id});
   const command = callback?.data ?? message.text ?? "";
   const receipt = /^(?:✔️ )?Заказ №/.test(message.text ?? "") ||
@@ -98,7 +106,7 @@ async function handleUpdate(env, update) {
   if (await adminPanel(env,buyer,command,message,callback)) return;
   if (command.startsWith("/start")) {
     const text = "🛍 Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.";
-    const rows = [[button("🖥 Каталог","/catalog")],[{text:"🔑 Мои ключи",callback_data:"/keys",style:"primary"}],[button("🥺 Профиль","/profile")]];
+    const rows = [[button("🖥 Каталог","/catalog")],[{text:"🔑 Мои ключи",callback_data:"/keys",style:"primary"}],[button("🥺 Профиль","/profile")],...links];
     const openWithMedia=!callback || reviewMedia || (!message.photo && !message.video && !message.animation && !receipt);
     if (env.BANNER_VIDEO_FILE_ID && openWithMedia) {
       try {
@@ -137,7 +145,7 @@ async function handleUpdate(env, update) {
       [{text:"Открыть магазин",url:"https://faustshop.yisang.workers.dev/shop"}],
     ]);
   }
-  if (command === "/paysupport") return reply(`☺️ Помощь\n\nПоддержка ${env.SUPPORT ?? ""}`,[[menu]]);
+  if (command === "/paysupport") return reply(`☺️ Помощь\n\nПоддержка ${env.SUPPORT ?? ""}`,[...links,[menu]]);
   const pending = () => env.DB.prepare(`SELECT i.*,w.provider,w.external,w.link FROM web_orders w
     JOIN invoices i USING(id) WHERE w.state='pending' AND i.buyer=? ORDER BY i.id DESC LIMIT 1`).bind(buyer).first();
   const showPending = (row, returnTo, edit=false) => {
@@ -216,7 +224,7 @@ async function handleUpdate(env, update) {
         SELECT 1 FROM invoices i WHERE i.id=-s.request AND i.charge IS NULL))) AS remaining
       FROM catalog c WHERE c.category=? ORDER BY c.id`).bind(Number(match[1])).all();
     return reply(`🎮 ${results[0]?.title ?? "Каталог"}\nВыберите товар`,[
-      ...results.map(c=>[button(`${c.name} · ${c.term} · ${c.remaining} шт.`,`item:${c.id}:1`)]),
+      ...results.map(c=>[button(`${c.name} · ${c.term}${rub(c.id)} · ${c.remaining} шт.`,`item:${c.id}:1`)]),
       [button("← Каталог","/catalog")],
     ]);
   }
@@ -230,6 +238,7 @@ async function handleUpdate(env, update) {
       EXISTS(SELECT 1 FROM vip_group WHERE id=1) AS vip
       FROM catalog c JOIN rates r ON r.days=c.id WHERE c.id=?`).bind(variant).first();
     if (!item) return reply("Товар недоступен.",[[button("← Каталог","/catalog")]]);
+    const sbp=n=>rub(variant,n)?[[button("Оплатить по СБП"+rub(variant,n),`sbp:${variant}:${n}`)]]:[];
     const review=env.PRODUCT_REVIEW_FILE_ID;
     const showProduct=async (text,rows)=>{
       if (review && [1,7].includes(variant) && message.video?.file_id!==review) {
@@ -251,11 +260,13 @@ async function handleUpdate(env, update) {
         [button("Обновить",`item:${variant}:1`)],[button("← Назад",`cat:${item.category}`)],
       ];
       const status=item.reserved ? `Остаток · ${item.reserved} шт.\nВсе ключи зарезервированы до оплаты или закрытия счёта.` : "🔴 Ключи закончились.";
-      const text=`💎 ${item.name} · ${item.term}\n${status}`;
+      rows.unshift(...sbp(1));
+      const text=`💎 ${item.name} · ${item.term}${rub(variant)}\n${info(item)}\n${status}`;
       return showProduct(text,rows);
     }
     const qty = Math.max(1,Math.min(Number(match[2]),10,item.available));
     const rows = [[button("−",`item:${variant}:${qty-1}`),button(`${qty} шт.`,command),button("+",`item:${variant}:${qty+1}`)]];
+    rows.push(...sbp(qty));
     for (const provider of allowed) {
       if (provider==="Stars" || (provider==="CryptoBot" ? env.CRYPTO_PAY_TOKEN : env.XROCKET_TOKEN)) {
         let key=button(provider==="Stars"?"Telegram Stars":provider,`buy:${provider}:${variant}:${qty}`);
@@ -276,10 +287,10 @@ async function handleUpdate(env, update) {
     const paymentKeys=rows.flat();
     const hasStars=paymentKeys.some(key=>key.text==="Telegram Stars");
     const hasCrypto=paymentKeys.some(key=>["CryptoBot","xRocket"].includes(key.text));
-    const cost=count=>[...(hasStars?[`${stars*count} ⭐`]:[]),
-      ...(hasCrypto?[`${(item.cents*count/100).toFixed(2)} USDT`]:[])].join(" или ");
-    const detail=item.vip?"Ключи и VIP-группа":"Только ключи, без VIP-группы";
-    const text=hasStars || hasCrypto
+    const cost=count=>[rub(variant,count).slice(3),...(hasStars?[`${stars*count} ⭐`]:[]),
+      ...(hasCrypto?[`${(item.cents*count/100).toFixed(2)} USDT`]:[])].filter(Boolean).join(" или ");
+    const detail=info(item);
+    const text=rub(variant) || hasStars || hasCrypto
       ? `💎 ${item.name} · ${item.term}\n🎮 ${item.title}\n\n💵 За ключ · ${cost(1)}\n🟢 В наличии · ${item.available+item.reserved} шт.\n\n📊 Итого · ${cost(qty)}\n${detail}\n\nВыберите способ оплаты ниже 👇`
       : "Не удалось открыть оплату. Обнови карточку товара.";
     return showProduct(text,rows);
@@ -320,6 +331,10 @@ async function handleUpdate(env, update) {
 export default {
   async fetch(request,env) {
     const path = new URL(request.url).pathname;
+    if (Object.hasOwn(documents,path)) return new Response(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FaustShop · ${path==="/terms"?"Пользовательское соглашение":"Политика конфиденциальности"}</title>
+<style>body{font:17px/1.6 system-ui;margin:2em auto;max-width:44rem;padding:0 1rem;color:#221b26;background:#fffbfa}h1{font-size:clamp(21px,5vw,34px);line-height:1.2}a{color:#922146}blockquote{margin:0}</style>
+<a href="https://t.me/FaustShop_agent">FaustShop</a> · <a href="https://t.me/Desertvo">Поддержка @Desertvo</a>
+<main>${documents[path]}</main></html>`,{headers:{"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"}});
     if (path === "/shop") return webCheckout(request,env);
     if (path === "/health" && request.method === "GET") {
       await env.DB.prepare("SELECT 1 FROM rates LIMIT 1").first();
