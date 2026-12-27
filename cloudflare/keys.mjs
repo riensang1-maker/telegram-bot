@@ -1,10 +1,10 @@
 // Free Faust keys: "🔑 Мои ключи" is one window with the user's key (1 day from the first login, 1 device, HWID-bound): its
-// term and HWID, and an HWID reset once per RESET_COOLDOWN. Once the key expires the window offers a new one. The license service (Worker "yisang", entrypoint Shop,
+// term and HWID, and up to RESET_LIMIT HWID resets per RESET_COOLDOWN. Once the key expires the window offers a new one. The license service (Worker "yisang", entrypoint Shop,
 // binding LICENSES) issues the keys; the shop's paid products and their stock are not involved.
 import { telegram } from "./fulfillment.mjs";
 import { icons } from "./emoji.mjs";
 
-export const RESET_COOLDOWN = 86400;
+export const RESET_COOLDOWN = 86400, RESET_LIMIT = 3;
 const CREATE_SPACING = 60;
 const button = (text, callback_data) => ({text,callback_data});
 // "🔑 ..." buttons: primary like the other menu buttons; the premium icon is the one the owner picked (bot_icons, /keyicon).
@@ -86,12 +86,17 @@ export async function createKey(env, user, now) {
 export async function resetHwid(env, user, id, now) {
   const key = await env.DB.prepare(`SELECT code FROM faust_keys WHERE rowid=? AND owner=? AND code NOT LIKE 'pending:%'`).bind(id,user).first();
   if (!key || !env.LICENSES) return "Ключ недоступен.";
-  const last = await env.DB.prepare("SELECT at FROM key_resets WHERE code=?").bind(key.code).first();
-  if (last && now - last.at < RESET_COOLDOWN) return `Следующий сброс через ${left(RESET_COOLDOWN-(now-last.at))}`;
+  // One key_resets row per slot ("code", "code#2", "code#3"): no schema change, the plain code row from before stays slot 1.
+  const slots = Array.from({length:RESET_LIMIT}, (_, i) => i ? `${key.code}#${i+1}` : key.code);
+  const {results} = await env.DB.prepare(`SELECT code,at FROM key_resets WHERE code IN (${slots.map(() => "?").join(",")})`).bind(...slots).all();
+  const at = new Map(results.map(r => [r.code, r.at]));
+  const recent = slots.map(s => at.get(s)).filter(t => t !== undefined && now - t < RESET_COOLDOWN);
+  if (recent.length >= RESET_LIMIT) return `Лимит ${RESET_LIMIT} сброса за 24 часа. Следующий через ${left(RESET_COOLDOWN-(now-Math.min(...recent)))}`;
   const result = await env.LICENSES.reset(key.code);
   if (!result?.ok) return "Сброс недоступен для этого ключа.";
-  await env.DB.prepare("REPLACE INTO key_resets(code,at) VALUES(?,?)").bind(key.code,now).run();
-  return "✔️ HWID сброшен. Войди с нового устройства.";
+  const slot = slots.reduce((a, b) => (at.get(a) ?? 0) <= (at.get(b) ?? 0) ? a : b);
+  await env.DB.prepare("REPLACE INTO key_resets(code,at) VALUES(?,?)").bind(slot,now).run();
+  return `✔️ HWID сброшен (${recent.length+1}/${RESET_LIMIT} за 24 часа). Войди с нового устройства.`;
 }
 
 // A button press edits the card it came from (the caption of the /start banner too), as the shop does. Receipts and issued
@@ -186,7 +191,7 @@ export async function handleKeys(env, update) {
   if (!match || !callback) return false;
   const id = Number(match[2]);
   if (match[1] === "hwid") {
-    await sendCard(env,user,message,callback,{text:"Сбросить HWID?\n\nКлюч отвяжется от текущего устройства, войти можно будет с нового. Сброс доступен раз в 24 часа.",
+    await sendCard(env,user,message,callback,{text:`Сбросить HWID?\n\nКлюч отвяжется от текущего устройства, войти можно будет с нового. Сброс доступен ${RESET_LIMIT} раза за 24 часа.`,
       rows:[[button("Да, сбросить",`hwidok:${id}`)],[button("← К ключу",`key:${id}`)]]});
     return true;
   }

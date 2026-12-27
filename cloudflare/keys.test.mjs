@@ -118,7 +118,7 @@ test("Мои ключи is one window: the current key, or create once it expire
   assert.equal(sql.prepare("SELECT count(*) AS n FROM stock").get().n, 0);
 });
 
-test("HWID: shown, reset once per day, only by the owner of the key", async t => {
+test("HWID: shown, reset up to 3 times per day, only by the owner of the key", async t => {
   const {db, sql} = fixture(t);
   const LICENSES = licenses();
   const {press, last} = bot(t, db, {LICENSES});
@@ -137,11 +137,21 @@ test("HWID: shown, reset once per day, only by the owner of the key", async t =>
   assert.match(last().text, /Сбросить HWID\?/);
   await press(11,`hwidok:${id}`);
   assert.equal(LICENSES.keys.get(code).bound.length, 0);
-  assert.match(last().text, /HWID сброшен/);
+  assert.match(last().text, /HWID сброшен \(1\/3/);
+  for (const n of [2, 3]) {
+    LICENSES.keys.get(code).bound = ["ffff0000"];
+    await press(11,`hwidok:${id}`);
+    assert.equal(LICENSES.keys.get(code).bound.length, 0);
+    assert.match(last().text, new RegExp(`HWID сброшен \\(${n}/3`));
+  }
   LICENSES.keys.get(code).bound = ["ffff0000"];
   await press(11,`hwidok:${id}`);
   assert.equal(LICENSES.keys.get(code).bound.length, 1);
-  assert.match(last().text, /Следующий сброс через/);
+  assert.match(last().text, /Лимит 3 сброса за 24 часа\. Следующий через/);
+  sql.prepare("UPDATE key_resets SET at=at-86400 WHERE code=?").run(code); // the oldest reset leaves the window
+  await press(11,`hwidok:${id}`);
+  assert.equal(LICENSES.keys.get(code).bound.length, 0);
+  assert.match(last().text, /HWID сброшен \(3\/3/);
 });
 
 test("the owner mints keys from the panel; others cannot; no license service means no keys", async t => {
