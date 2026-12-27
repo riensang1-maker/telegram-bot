@@ -85,3 +85,17 @@ export function starEntities(text) {
     type:"custom_emoji",offset:match.index,length:1,custom_emoji_id:STAR,
   }));
 }
+
+// Telegram can return another file_id for the same video. Choose by destination.
+export async function editVideo(env,chat_id,message_id,video,caption,rows,entities=[]) {
+  for(const fallback of [false,true]){
+    const styled=telegramPresentation({caption,caption_entities:entities,reply_markup:{inline_keyboard:rows}},fallback);
+    try {
+      return await telegram(env,"editMessageMedia",{chat_id,message_id,reply_markup:styled.reply_markup,
+        media:{type:"video",media:video,caption,caption_entities:styled.caption_entities,supports_streaming:true}});
+    } catch(error){
+      if(/message is not modified/i.test(error.message)) return;
+      if(fallback || !/custom.?emoji|entit|button|reply markup/i.test(error.message)) throw error;
+    }
+  }
+}

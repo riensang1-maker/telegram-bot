@@ -1,7 +1,7 @@
 // Free Faust keys: "🔑 Мои ключи" is one window with the user's key (1 day from the first login, 1 device, HWID-bound): its
 // term and HWID, and up to RESET_LIMIT HWID resets per RESET_COOLDOWN. Once the key expires the window offers a new one. The license service (Worker "yisang", entrypoint Shop,
 // binding LICENSES) issues the keys; the shop's paid products and their stock are not involved.
-import { telegram } from "./fulfillment.mjs";
+import { telegram, editVideo } from "./fulfillment.mjs";
 import { icons } from "./emoji.mjs";
 
 export const RESET_COOLDOWN = 86400, RESET_LIMIT = 3;
@@ -107,6 +107,9 @@ export async function sendCard(env, chat, message, callback, card) {
   if (callback && message?.message_id && !kept) {
     const media = message.photo || message.video || message.animation;
     try {
+      if(media && env.BANNER_VIDEO_FILE_ID)
+        return await editVideo(env,chat,message.message_id,env.BANNER_VIDEO_FILE_ID,card.text,card.rows,entities);
+      if(message.video && env.PRODUCT_REVIEW_FILE_ID) return telegram(env,"sendMessage",{chat_id:chat,text:card.text,entities,reply_markup});
       return await telegram(env,media?"editMessageCaption":"editMessageText",{chat_id:chat,message_id:message.message_id,reply_markup,
         ...(media ? {caption:card.text,caption_entities:entities} : {text:card.text,entities})});
     } catch (error) { if (/message is not modified/i.test(error.message)) return; }

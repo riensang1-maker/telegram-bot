@@ -4,7 +4,7 @@ import { webCheckout } from "./web-checkout.mjs";
 import { adminPanel } from "./admin.mjs";
 import { ShopOrders } from "./orders.mjs";
 import { cancelCryptoInvoice, createCryptoInvoice, reconcileCrypto } from "./providers.mjs";
-import { deliverInvoice, telegram, starEntities, STAR } from "./fulfillment.mjs";
+import { editVideo, deliverInvoice, telegram, starEntities, STAR } from "./fulfillment.mjs";
 
 const clock = () => Math.floor(Date.now()/1000);
 const allowed = new Set(["CryptoBot","xRocket","Stars"]);
@@ -23,10 +23,12 @@ async function invoiceLink(env, invoice) {
   });
 }
 
-async function updateCard(env, message, buyer, text, rows) {
+export async function updateCard(env, message, buyer, text, rows, video=env.BANNER_VIDEO_FILE_ID) {
   if (message.message_id) {
     const media=message.photo || message.video || message.animation;
     try {
+      if (media && video) return await editVideo(env,buyer,message.message_id,video,text,rows);
+      if (message.video && env.PRODUCT_REVIEW_FILE_ID) return show(env,buyer,text,rows);
       await telegram(env,media?"editMessageCaption":"editMessageText",{
         chat_id:buyer,message_id:message.message_id,reply_markup:inline(rows),
         ...(media ? {caption:text} : {text}),
@@ -98,16 +100,14 @@ async function handleUpdate(env, update) {
   const command = callback?.data ?? message.text ?? "";
   const receipt = /^(?:✔️ )?Заказ №/.test(message.text ?? "") ||
     message.reply_markup?.inline_keyboard?.some(row=>row.some(key=>key.copy_text));
-  const reviewMedia = Boolean(env.PRODUCT_REVIEW_FILE_ID && message.video?.file_id === env.PRODUCT_REVIEW_FILE_ID);
-  const canReuseReview = /^(item:|buy:|check:|confirm:|cancel:|watch:|unwatch:|pending$)/.test(command);
-  const reply = (text,rows) => callback && !receipt && (!reviewMedia || canReuseReview)
+  const reply = (text,rows) => callback && !receipt
     ? updateCard(env,message,buyer,text,rows)
     : show(env,buyer,text,rows);
   if (await adminPanel(env,buyer,command,message,callback)) return;
   if (command.startsWith("/start")) {
     const text = "🛍 Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.";
     const rows = [[button("🖥 Каталог","/catalog")],[{text:"🔑 Мои ключи",callback_data:"/keys",style:"primary"}],[button("🥺 Профиль","/profile")]];
-    const openWithMedia=!callback || reviewMedia || (!message.photo && !message.video && !message.animation && !receipt);
+    const openWithMedia=!callback || (!message.photo && !message.video && !message.animation && !receipt);
     if (env.BANNER_VIDEO_FILE_ID && openWithMedia) {
       try {
         return await telegram(env,"sendVideo",{chat_id:buyer,video:env.BANNER_VIDEO_FILE_ID,
@@ -241,7 +241,9 @@ async function handleUpdate(env, update) {
     const sbp=n=>rub(variant,n)?[[button("Оплатить по СБП"+rub(variant,n),`sbp:${variant}:${n}`)]]:[];
     const review=env.PRODUCT_REVIEW_FILE_ID;
     const showProduct=async (text,rows)=>{
-      if (review && [1,7].includes(variant) && message.video?.file_id!==review) {
+      if (review && [1,7].includes(variant) ) {
+        if(callback && !receipt && (message.video || message.photo || message.animation))
+          return updateCard(env,message,buyer,text,rows,review);
         try {
           return await telegram(env,"sendVideo",{chat_id:buyer,video:review,caption:text,
             supports_streaming:true,reply_markup:inline(rows)});
