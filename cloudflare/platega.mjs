@@ -12,9 +12,9 @@ export function quote(id,n,buyer){
 }
 const site="https://faustshop.yisang.workers.dev";
 export const links=[
-  [{text:"Политика конфиденциальности",url:site+"/privacy"}],
-  [{text:"Пользовательское соглашение",url:site+"/terms"}],
-  [{text:"Поддержка · @Desertvo",url:"https://t.me/Desertvo"}]
+  [{text:"Политика конфиденциальности",style:"primary",url:site+"/privacy"}],
+  [{text:"Пользовательское соглашение",style:"primary",url:site+"/terms"}],
+  [{text:"Поддержка · @Desertvo",style:"success",url:"https://t.me/Desertvo"}]
 ];
 export function info(item){
   return `После оплаты бот пришлёт в Telegram ключ активации ${item.name} для ${item.title} на срок «${item.term}»${item.vip?" и приглашение в VIP-группу":""}. Каждая единица товара — отдельный ключ. Повторно открыть заказ можно в разделе «Мои покупки».`;
