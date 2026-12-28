@@ -33,6 +33,9 @@ const usable = (info, now) => info?.found && !info.revoked && (info.termDays > 0
 
 const HEAD = "🔑 Мои ключи · Faust\n\n";
 const lookup = async (env, code) => { try { return env.LICENSES ? await env.LICENSES.info(code) : null; } catch { return null; } };
+// How many devices are in game with Faust now (license service: presence in the last 90 s). No line when it does not answer.
+const online = async env => { try { const n = await env.LICENSES?.online(); return Number.isSafeInteger(n) && n >= 0 ? n : null; } catch { return null; } };
+const heading = playing => playing === null ? HEAD : `🔑 Мои ключи · Faust\n🎮 Сейчас играют с Faust: ${playing}\n\n`;
 
 // One window: the user's current key, or the "create" screen once it expired or was revoked or deleted. When the license
 // service does not answer, the key stays on screen with its status unknown.
@@ -40,20 +43,21 @@ export async function keysView(env, user, notice = "") {
   const key = await env.DB.prepare(`SELECT rowid AS id,code FROM faust_keys WHERE owner=? AND code NOT LIKE 'pending:%'
     ORDER BY rowid DESC LIMIT 1`).bind(user).first();
   const now = Math.floor(Date.now()/1000);
-  const info = key ? await lookup(env,key.code) : null;
-  if (key && (!info || usable(info,now))) return keyCard(key, info, now, notice);
-  const text = HEAD + "Бесплатный ключ: 1 день с первого входа, 1 устройство (HWID).\nДействующего ключа нет — создай новый."
+  const [info, playing] = await Promise.all([key ? lookup(env,key.code) : null, online(env)]);
+  const head = heading(playing);
+  if (key && (!info || usable(info,now))) return keyCard(head, key, info, now, notice);
+  const text = head + "Бесплатный ключ: 1 день с первого входа, 1 устройство (HWID).\nДействующего ключа нет — создай новый."
     + (notice ? `\n\n${notice}` : "");
   return {text, rows:[[keyButton("Создать ключ","newkey")],toMenu]};
 }
 
-function keyCard(key, info, now, notice) {
+function keyCard(head, key, info, now, notice) {
   const {status, hwid} = describe(info, now);
-  const text = HEAD + key.code + `\n\n${status}` + (hwid ? `\n${hwid}` : "") + "\n\nНажми на ключ, чтобы скопировать."
+  const text = head + key.code + `\n\n${status}` + (hwid ? `\n${hwid}` : "") + "\n\nНажми на ключ, чтобы скопировать."
     + (notice ? `\n\n${notice}` : "");
   // A code entity renders monospace and copies on tap. No copy_text button: the shop keeps cards that have one (receipts)
   // and answers "← Меню" on them with a new message.
-  const entities = [{type:"code",offset:HEAD.length,length:key.code.length}];
+  const entities = [{type:"code",offset:head.length,length:key.code.length}];
   const rows = [];
   if (info?.found && !info.revoked && info.devices.length) rows.push([button("Сбросить HWID",`hwid:${key.id}`)]);
   rows.push(toMenu);

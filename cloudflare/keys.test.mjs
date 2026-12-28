@@ -118,6 +118,30 @@ test("Мои ключи is one window: the current key, or create once it expire
   assert.equal(sql.prepare("SELECT count(*) AS n FROM stock").get().n, 0);
 });
 
+test("Мои ключи shows how many play with Faust now; no line when the license service does not answer", async t => {
+  const {db} = fixture(t);
+  const LICENSES = licenses();
+  let playing = 37;
+  LICENSES.online = async () => { if (playing === null) throw new Error("down"); return playing; };
+  const {press, last} = bot(t, db, {LICENSES});
+  await press(11,"/keys");
+  assert.match(last().text, /^🔑 Мои ключи · Faust\n🎮 Сейчас играют с Faust: 37\n\n/);
+  assert.match(last().text, /Действующего ключа нет/);
+  await press(11,"newkey");
+  const [code] = LICENSES.keys.keys();
+  const card = last(), span = card.entities.find(e=>e.type==="code");
+  assert.equal(card.text.slice(span.offset,span.offset+span.length), code); // tap-to-copy still covers the key under the longer head
+  assert.match(card.text, /Сейчас играют с Faust: 37/);
+  playing = 0;
+  await press(11,"/keys");
+  assert.match(last().text, /Сейчас играют с Faust: 0/);
+  playing = null;
+  await press(11,"/keys");
+  assert.ok(last().text.includes(code) && !/Сейчас играют/.test(last().text));
+  const quiet = last(), at = quiet.entities.find(e=>e.type==="code");
+  assert.equal(quiet.text.slice(at.offset,at.offset+at.length), code);
+});
+
 test("HWID: shown, reset up to 3 times per day, only by the owner of the key", async t => {
   const {db, sql} = fixture(t);
   const LICENSES = licenses();
