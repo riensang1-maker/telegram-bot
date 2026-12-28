@@ -103,6 +103,7 @@ async function handleUpdate(env, update) {
   const reply = (text,rows) => callback && !receipt
     ? updateCard(env,message,buyer,text,rows)
     : show(env,buyer,text,rows);
+  if (/^\/(?:info|инфо)(?:@FaustShop_agent)?$/i.test(command.trim())) return reply("FaustShop · Документы и поддержка\n\nПо вопросам покупки и оплаты напишите @Desertvo.",[...links,[menu]]);
   if (await adminPanel(env,buyer,command,message,callback)) return;
   if (command.startsWith("/start")) {
     const text = "🛍 Добро пожаловать в FaustShop!\n\nЗдесь ты можешь приобрести ключи для платного софта.";
