@@ -1,3 +1,4 @@
+import { branch, oxideMenu, reviewFor } from "./oxide.mjs";
 import { documents } from "./documents.mjs";
 import { rub, quote, links, info } from "./platega.mjs";
 import { webCheckout } from "./web-checkout.mjs";
@@ -218,15 +219,23 @@ async function handleUpdate(env, update) {
       ...results.map(c=>[button(c.title,`cat:${c.id}`)]),[menu],
     ]);
   }
+  const mode=/^oxide:(root|nonroot)$/.exec(command)?.[1];
   match = /^cat:(\d{1,15})$/.exec(command);
-  if (match) {
+  if (mode || match) {
+    const category=mode?1:Number(match[1]);
     const {results} = await env.DB.prepare(`SELECT c.*, (SELECT count(*) FROM stock s
       WHERE s.days=c.id AND (s.request IS NULL OR EXISTS(
         SELECT 1 FROM invoices i WHERE i.id=-s.request AND i.charge IS NULL))) AS remaining
-      FROM catalog c WHERE c.category=? ORDER BY c.id`).bind(Number(match[1])).all();
-    return reply(`🎮 ${results[0]?.title ?? "Каталог"}\nВыберите товар`,[
-      ...results.map(c=>[button(`${c.name} · ${c.term}${rub(c.id)} · ${c.remaining} шт.`,`item:${c.id}:1`)]),
-      [button("← Каталог","/catalog")],
+      FROM catalog c WHERE c.category=? ORDER BY c.id`).bind(category).all();
+    const title=results[0]?.title ?? "Каталог";
+    if(category===1 && !mode) return reply(`🎮 ${title}\n\nВыберите версию для своего устройства`,[
+      ...oxideMenu(results),[button("← Каталог","/catalog")],
+    ]);
+    const items=mode?results.filter(c=>branch(c.id)===mode):results;
+    const label=mode==="nonroot"?" · Non-Root":mode?" · ROOT":"";
+    return reply(`🎮 ${title}${label}\n${items.length?"Выберите товар":"Нет доступных товаров"}`,[
+      ...items.map(c=>[button(`${c.name} · ${c.term}${rub(c.id)} · ${c.remaining} шт.`,`item:${c.id}:1`)]),
+      [mode?button("← К версиям","cat:1"):button("← Каталог","/catalog")],
     ]);
   }
   match = /^item:(\d{1,15}):(\d{1,2})$/.exec(command);
@@ -240,9 +249,10 @@ async function handleUpdate(env, update) {
       FROM catalog c JOIN rates r ON r.days=c.id WHERE c.id=?`).bind(variant).first();
     if (!item) return reply("Товар недоступен.",[[button("← Каталог","/catalog")]]);
     const sbp=n=>rub(variant,n)?[[button("Оплатить по СБП"+rub(variant,n),`sbp:${variant}:${n}`)]]:[];
-    const review=env.PRODUCT_REVIEW_FILE_ID;
+    const review=reviewFor(env,variant);
+    const back=item.category===1?`oxide:${branch(variant)}`:`cat:${item.category}`;
     const showProduct=async (text,rows)=>{
-      if (review && [1,7].includes(variant) ) {
+      if (review) {
         if(callback && !receipt && (message.video || message.photo || message.animation))
           return updateCard(env,message,buyer,text,rows,review);
         try {
@@ -260,7 +270,7 @@ async function handleUpdate(env, update) {
       const rows=[
         ...(open?.days===variant ? [[button("Открыть мой счёт","pending")]] : []),
         [watching?button("Отключить уведомление",`unwatch:${variant}`):button("Сообщить о поступлении",`watch:${variant}`)],
-        [button("Обновить",`item:${variant}:1`)],[button("← Назад",`cat:${item.category}`)],
+        [button("Обновить",`item:${variant}:1`)],[button("← Назад",back)],
       ];
       const status=item.reserved ? `Остаток · ${item.reserved} шт.\nВсе ключи зарезервированы до оплаты или закрытия счёта.` : "🔴 Ключи закончились.";
       rows.unshift(...sbp(1));
@@ -285,7 +295,7 @@ async function handleUpdate(env, update) {
         rows.push([key]);
       }
     }
-    rows.push([button("← Назад",`cat:${item.category}`)]);
+    rows.push([button("← Назад",back)]);
     const stars = Math.max(1,Math.floor((item.cents*55+35)/70));
     const paymentKeys=rows.flat();
     const hasStars=paymentKeys.some(key=>key.text==="Telegram Stars");

@@ -1,4 +1,4 @@
-const tariffs=new Map([[1,50],[7,250]]);
+const tariffs=new Map([[1,50],[7,250],[8,200]]);
 export function rub(id,n=1){
   return tariffs.has(id)?` · ${tariffs.get(id)*n} ₽`:"";
 }

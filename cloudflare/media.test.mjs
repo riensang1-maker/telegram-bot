@@ -17,3 +17,17 @@ test("review stays on product only, even when Telegram changes file_id",async t=
     ["review","banner","banner"].map(id=>["editMessageMedia",55,id]));
   assert.ok(calls[1][1].media.caption_entities.length);
 });
+
+import {branch,oxideMenu,reviewFor} from "./oxide.mjs";
+import {quote} from "./platega.mjs";
+test("Oxide editions, price and video isolation",()=>{
+  const rows=oxideMenu([{id:1},{id:7},{id:8}]);
+  assert.deepEqual(rows.map(([b])=>b.callback_data),["oxide:root","oxide:nonroot"]);
+  assert.deepEqual([1,7,8].map(branch),["root","root","nonroot"]);
+  const env={PRODUCT_REVIEW_FILE_ID:"phantom"};
+  assert.equal(reviewFor(env,8),undefined);
+  env.TESTAROSSA_REVIEW_FILE_ID="testarossa";
+  assert.equal(reviewFor(env,8),"testarossa");
+  assert.equal(reviewFor(env,7),"phantom");
+  assert.equal(quote(8,1,123).paymentDetails.amount,200);
+});
