@@ -92,6 +92,10 @@ async function handleUpdate(env, update) {
       .bind(message.refunded_payment.telegram_payment_charge_id,buyer).run();
     return;
   }
+  if (callback?.data?.startsWith("soldout:")) {
+    return telegram(env,"answerCallbackQuery",{callback_query_id:callback.id,show_alert:true,
+      text:"На момент открытия карточки свободных ключей не было. Нажмите «Обновить», чтобы проверить остаток. Счёт не создан."});
+  }
   if (callback?.data?.startsWith("sbp:")) {
     const [,id,n]=callback.data.split(":");
     const payment=quote(Number(id),Number(n),buyer);
@@ -266,6 +270,7 @@ async function handleUpdate(env, update) {
       }
       return reply(text,rows);
     };
+    const stars = Math.max(1,Math.floor((item.cents*55+35)/70));
     if (item.available<1) {
       const open=await pending();
       const watching=await env.DB.prepare("SELECT 1 FROM watchers WHERE buyer=? AND days=?").bind(buyer,variant).first();
@@ -275,8 +280,11 @@ async function handleUpdate(env, update) {
         [button("Обновить",`item:${variant}:1`)],[button("← Назад",back)],
       ];
       const status=item.reserved ? `Остаток · ${item.reserved} шт.\nВсе ключи зарезервированы до оплаты или закрытия счёта.` : "🔴 Ключи закончились.";
-      rows.unshift(...sbp(1));
-      const text=`💎 ${item.name} · ${item.term}\n💵 За ключ · ${usdt(item.cents)}${rub(variant)}\n\n${info(item)}\n${status}`;
+      const crypto=[];
+      if(env.CRYPTO_PAY_TOKEN) crypto.push(button("CryptoBot","soldout:crypto"));
+      if(env.XROCKET_TOKEN) crypto.push(button("xRocket","soldout:rocket"));
+      rows.unshift(...sbp(1),...(crypto.length?[crypto]:[]),[button("Telegram Stars","soldout:stars")]);
+      const text=`💎 ${item.name} · ${item.term}\n💵 За ключ · ${usdt(item.cents)}${rub(variant)} · ${stars} ⭐\n\n${info(item)}\n${status}`;
       return showProduct(text,rows);
     }
     const qty = Math.max(1,Math.min(Number(match[2]),10,item.available));
@@ -298,7 +306,6 @@ async function handleUpdate(env, update) {
       }
     }
     rows.push([button("← Назад",back)]);
-    const stars = Math.max(1,Math.floor((item.cents*55+35)/70));
     const paymentKeys=rows.flat();
     const hasStars=paymentKeys.some(key=>key.text==="Telegram Stars");
     const hasCrypto=paymentKeys.some(key=>["CryptoBot","xRocket"].includes(key.text));

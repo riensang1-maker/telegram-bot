@@ -8,6 +8,8 @@ export const icons = {
   "🔴":"5411225014148014586","🏠":"5416041192905265756",
 };
 const labels = {
+  "Сообщить о поступлении":"📣","Отключить уведомление":"❌","Обновить":"🔄",
+  "← Назад":"🎮","← К версиям":"🎮","← Каталог":"🖥","Открыть мой счёт":"💵",
   "Каталог":"🖥","Профиль":"🥺","Мои покупки":"🛍","Помощь":"💬","Наш канал":"📣",
   "Пополнить ключи":"✔️","Удалить ключи":"❌","Изменить цену":"💵","Название и срок":"⚙️",
   "Админ-панель":"⚙️","← Меню":"🏠","← Главное меню":"🏠","Все заказы":"📊","Статистика":"📊","Категории и товары":"🖥","Чёрный список":"🔒","Переслать клиентам":"📣",
@@ -19,12 +21,13 @@ export function decorateKeyboard(markup) {
     const [prefix,...rest]=key.text.split(" ");
     const leading=rest.length && icons[prefix];
     const glyph=leading ? prefix : labels[key.text] ??
-      (/^Ключ №|^Скопировать ключ$/.test(key.text) ? "💎" :
+      (/^sbp:/.test(key.callback_data ?? "") ? "💵" :
+        /^Ключ №|^Скопировать ключ$/.test(key.text) ? "💎" :
         /^cat:/.test(key.callback_data ?? "") ? "🎮" :
         /^item:/.test(key.callback_data ?? "") && key.text.includes(" · ") ? "💎" : null);
     if (!glyph) return key;
     return {...key,text:leading?rest.join(" "):key.text,icon_custom_emoji_id:icons[glyph],
-      ...(glyph==="❌"?{style:"danger"}:["🥺","✔️"].includes(glyph)?{style:"success"}:{style:"primary"})};
+      ...(glyph==="❌"?{style:"danger"}:["🥺","✔️","💵","📣"].includes(glyph)?{style:"success"}:{style:"primary"})};
   }))};
 }
 

@@ -31,3 +31,12 @@ test("Oxide editions, price and video isolation",()=>{
   assert.equal(reviewFor(env,7),"phantom");
   assert.equal(quote(8,1,123).paymentDetails.amount,200);
 });
+
+import {decorateKeyboard} from "./emoji.mjs";
+test("sold-out actions have premium icons and colors",()=>{
+  const buttons=["Оплатить по СБП · 200 ₽","CryptoBot","xRocket","Telegram Stars","Сообщить о поступлении","Отключить уведомление","Обновить","← Назад"]
+    .map((text,i)=>({text,callback_data:i?"soldout:demo":"sbp:8:1"}));
+  const [row]=decorateKeyboard({inline_keyboard:[buttons]}).inline_keyboard;
+  assert.ok(row.every(k=>k.style && k.icon_custom_emoji_id));
+  assert.deepEqual(row.map(k=>k.callback_data),buttons.map(k=>k.callback_data));
+});
