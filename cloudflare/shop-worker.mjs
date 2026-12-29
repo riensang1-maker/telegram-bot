@@ -11,6 +11,7 @@ const clock = () => Math.floor(Date.now()/1000);
 const allowed = new Set(["CryptoBot","xRocket","Stars"]);
 const inline = (rows) => ({inline_keyboard:rows});
 const button = (text, callback_data) => ({text,callback_data});
+const usdt = cents => (cents/100).toFixed(2)+" USDT";
 const menu = button("← Меню","/start");
 
 async function show(env, chat, text, rows) {
@@ -223,17 +224,18 @@ async function handleUpdate(env, update) {
   match = /^cat:(\d{1,15})$/.exec(command);
   if (mode || match) {
     const category=mode?1:Number(match[1]);
-    const {results} = await env.DB.prepare(`SELECT c.*, (SELECT count(*) FROM stock s
+    const {results} = await env.DB.prepare(`SELECT c.*, r.cents, (SELECT count(*) FROM stock s
       WHERE s.days=c.id AND (s.request IS NULL OR EXISTS(
         SELECT 1 FROM invoices i WHERE i.id=-s.request AND i.charge IS NULL))) AS remaining
-      FROM catalog c WHERE c.category=? ORDER BY c.id`).bind(category).all();
+      FROM catalog c JOIN rates r ON r.days=c.id WHERE c.category=? ORDER BY c.id`).bind(category).all();
     const title=results[0]?.title ?? "Каталог";
     if(category===1 && !mode) return reply(`🎮 ${title}\n\nВыберите версию для своего устройства`,[
       ...oxideMenu(results),[button("← Каталог","/catalog")],
     ]);
     const items=mode?results.filter(c=>branch(c.id)===mode):results;
     const label=mode==="nonroot"?" · Non-Root":mode?" · ROOT":"";
-    return reply(`🎮 ${title}${label}\n${items.length?"Выберите товар":"Нет доступных товаров"}`,[
+    const prices=category===1?items.map(c=>`💵 ${c.name} · ${c.term} — ${usdt(c.cents)}`).join("\n"):"";
+    return reply(`🎮 ${title}${label}${prices?"\n\n"+prices+"\n":""}\n${items.length?"Выберите товар":"Нет доступных товаров"}`,[
       ...items.map(c=>[button(`${c.name} · ${c.term}${rub(c.id)} · ${c.remaining} шт.`,`item:${c.id}:1`)]),
       [mode?button("← К версиям","cat:1"):button("← Каталог","/catalog")],
     ]);
@@ -274,7 +276,7 @@ async function handleUpdate(env, update) {
       ];
       const status=item.reserved ? `Остаток · ${item.reserved} шт.\nВсе ключи зарезервированы до оплаты или закрытия счёта.` : "🔴 Ключи закончились.";
       rows.unshift(...sbp(1));
-      const text=`💎 ${item.name} · ${item.term}${rub(variant)}\n${info(item)}\n${status}`;
+      const text=`💎 ${item.name} · ${item.term}\n💵 За ключ · ${usdt(item.cents)}${rub(variant)}\n\n${info(item)}\n${status}`;
       return showProduct(text,rows);
     }
     const qty = Math.max(1,Math.min(Number(match[2]),10,item.available));
@@ -301,7 +303,7 @@ async function handleUpdate(env, update) {
     const hasStars=paymentKeys.some(key=>key.text==="Telegram Stars");
     const hasCrypto=paymentKeys.some(key=>["CryptoBot","xRocket"].includes(key.text));
     const cost=count=>[rub(variant,count).slice(3),...(hasStars?[`${stars*count} ⭐`]:[]),
-      ...(hasCrypto?[`${(item.cents*count/100).toFixed(2)} USDT`]:[])].filter(Boolean).join(" или ");
+      ...(hasCrypto?[usdt(item.cents*count)]:[])].filter(Boolean).join(" или ");
     const detail=info(item);
     const text=rub(variant) || hasStars || hasCrypto
       ? `💎 ${item.name} · ${item.term}\n🎮 ${item.title}\n\n💵 За ключ · ${cost(1)}\n🟢 В наличии · ${item.available+item.reserved} шт.\n\n📊 Итого · ${cost(qty)}\n${detail}\n\nВыберите способ оплаты ниже 👇`
