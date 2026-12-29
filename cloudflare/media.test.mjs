@@ -34,7 +34,7 @@ test("Oxide editions, price and video isolation",()=>{
 
 import {decorateKeyboard} from "./emoji.mjs";
 test("sold-out actions have premium icons and colors",()=>{
-  const buttons=["Оплатить по СБП · 200 ₽","CryptoBot","xRocket","Telegram Stars","Сообщить о поступлении","Отключить уведомление","Обновить","← Назад"]
+  const buttons=["Оплатить по СБП · 200 ₽","💎 CryptoBot (автовыдача) · 2.80 USDT","💎 xRocket (автовыдача) · 2.80 USDT","Telegram Stars","Сообщить о поступлении","Отключить уведомление","Обновить","← Назад"]
     .map((text,i)=>({text,callback_data:i?"soldout:demo":"sbp:8:1"}));
   const [row]=decorateKeyboard({inline_keyboard:[buttons]}).inline_keyboard;
   assert.ok(row.every(k=>k.style && k.icon_custom_emoji_id));

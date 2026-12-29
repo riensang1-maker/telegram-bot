@@ -254,6 +254,7 @@ async function handleUpdate(env, update) {
       EXISTS(SELECT 1 FROM vip_group WHERE id=1) AS vip
       FROM catalog c JOIN rates r ON r.days=c.id WHERE c.id=?`).bind(variant).first();
     if (!item) return reply("Товар недоступен.",[[button("← Каталог","/catalog")]]);
+    const cryptoLabel=(provider,n)=>`💎 ${provider} (автовыдача) · ${usdt(item.cents*n)}`;
     const sbp=n=>rub(variant,n)?[[button("Оплатить по СБП"+rub(variant,n),`sbp:${variant}:${n}`)]]:[];
     const review=reviewFor(env,variant);
     const back=item.category===1?`oxide:${branch(variant)}`:`cat:${item.category}`;
@@ -281,9 +282,9 @@ async function handleUpdate(env, update) {
       ];
       const status=item.reserved ? `Остаток · ${item.reserved} шт.\nВсе ключи зарезервированы до оплаты или закрытия счёта.` : "🔴 Ключи закончились.";
       const crypto=[];
-      if(env.CRYPTO_PAY_TOKEN) crypto.push(button("CryptoBot","soldout:crypto"));
-      if(env.XROCKET_TOKEN) crypto.push(button("xRocket","soldout:rocket"));
-      rows.unshift(...sbp(1),...(crypto.length?[crypto]:[]),[button("Telegram Stars","soldout:stars")]);
+      if(env.CRYPTO_PAY_TOKEN) crypto.push(button(cryptoLabel("CryptoBot",1),"soldout:crypto"));
+      if(env.XROCKET_TOKEN) crypto.push(button(cryptoLabel("xRocket",1),"soldout:rocket"));
+      rows.unshift(...sbp(1),...crypto.map(key=>[key]),[button("Telegram Stars","soldout:stars")]);
       const text=`💎 ${item.name} · ${item.term}\n💵 За ключ · ${usdt(item.cents)}${rub(variant)} · ${stars} ⭐\n\n${info(item)}\n${status}`;
       return showProduct(text,rows);
     }
@@ -292,7 +293,7 @@ async function handleUpdate(env, update) {
     rows.push(...sbp(qty));
     for (const provider of allowed) {
       if (provider==="Stars" || (provider==="CryptoBot" ? env.CRYPTO_PAY_TOKEN : env.XROCKET_TOKEN)) {
-        let key=button(provider==="Stars"?"Telegram Stars":provider,`buy:${provider}:${variant}:${qty}`);
+        let key=button(provider==="Stars"?"Telegram Stars":cryptoLabel(provider,qty),`buy:${provider}:${variant}:${qty}`);
         if (provider==="Stars") {
           try {
             const invoice=await shop.newInvoice({buyer,variant,quantity:qty,provider:null,now:clock()});
@@ -308,7 +309,7 @@ async function handleUpdate(env, update) {
     rows.push([button("← Назад",back)]);
     const paymentKeys=rows.flat();
     const hasStars=paymentKeys.some(key=>key.text==="Telegram Stars");
-    const hasCrypto=paymentKeys.some(key=>["CryptoBot","xRocket"].includes(key.text));
+    const hasCrypto=paymentKeys.some(key=>/^buy:(CryptoBot|xRocket):/.test(key.callback_data??""));
     const cost=count=>[rub(variant,count).slice(3),...(hasStars?[`${stars*count} ⭐`]:[]),
       ...(hasCrypto?[usdt(item.cents*count)]:[])].filter(Boolean).join(" или ");
     const detail=info(item);
